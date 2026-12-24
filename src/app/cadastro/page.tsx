@@ -3,6 +3,41 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
+
+// Traduz as mensagens de erro do Supabase (em inglês) para português
+function traduzirErro(mensagem: string): string {
+  const m = mensagem.toLowerCase();
+
+  if (m.includes("invalid login credentials")) {
+    return "E-mail ou senha incorretos. Confira os dados e tente novamente.";
+  }
+  if (m.includes("email not confirmed")) {
+    return "Seu e-mail ainda não foi confirmado. Abra a caixa de entrada e clique no link de confirmação que enviamos.";
+  }
+  if (m.includes("already registered") || m.includes("already been registered")) {
+    return "Já existe uma conta com este e-mail. Faça login ou use outro e-mail.";
+  }
+  if (m.includes("password should be at least") || m.includes("password is too short")) {
+    return "A senha precisa ter pelo menos 6 caracteres.";
+  }
+  if (m.includes("unable to validate email") || m.includes("invalid email")) {
+    return "Este e-mail parece inválido. Confira e tente novamente.";
+  }
+  if (m.includes("rate limit") || m.includes("too many")) {
+    return "Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente novamente.";
+  }
+  if (m.includes("signups not allowed") || m.includes("signup is disabled")) {
+    return "O cadastro está temporariamente indisponível. Tente novamente mais tarde.";
+  }
+  if (m.includes("failed to fetch") || m.includes("network")) {
+    return "Falha de conexão. Verifique sua internet e tente novamente.";
+  }
+  if (m.includes("user not found")) {
+    return "Não encontramos uma conta com este e-mail.";
+  }
+  return "Algo deu errado. Tente novamente em alguns instantes.";
+}
+
 export default function CadastroPage() {
   const [nome, setNome] = useState("");
   const [email, setEmail] = useState("");
@@ -12,6 +47,7 @@ export default function CadastroPage() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   async function handleCadastro(e: React.FormEvent) {
     e.preventDefault();
@@ -45,7 +81,7 @@ export default function CadastroPage() {
       });
 
       if (error) {
-        setError(error.message);
+        setError(traduzirErro(error.message));
         return;
       }
 
@@ -57,8 +93,8 @@ export default function CadastroPage() {
 
       setError(
         err instanceof Error
-          ? err.message
-          : "Erro desconhecido ao conectar ao Supabase."
+          ? traduzirErro(err.message)
+          : "Erro desconhecido ao conectar. Tente novamente."
       );
     } finally {
       setLoading(false);
@@ -281,6 +317,39 @@ export default function CadastroPage() {
             0 0 10px rgba(75, 199, 255, 0.7);
         }
 
+
+        /* OLHO DE MOSTRAR SENHA */
+
+        .password-field {
+          position: relative;
+        }
+
+        .password-field .input {
+          padding-right: 48px;
+        }
+
+        .eye-button {
+          position: absolute;
+          top: 50%;
+          right: 8px;
+          transform: translateY(-50%);
+          width: 38px;
+          height: 38px;
+          border: none;
+          border-radius: 10px;
+          background: transparent;
+          color: #8fdcff;
+          font-size: 18px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+
+        .eye-button:hover {
+          text-shadow: 0 0 10px rgba(75, 199, 255, 0.8);
+        }
+
         .error {
           margin: 2px 0 16px;
           padding: 11px 13px;
@@ -501,17 +570,35 @@ export default function CadastroPage() {
                 Senha
               </label>
 
-              <input
-                className="input"
-                type="password"
-                value={password}
-                onChange={(e) =>
-                  setPassword(e.target.value)
-                }
-                placeholder="Crie uma senha"
-                required
-                minLength={6}
-              />
+              <div className="password-field">
+                <input
+                  className="input"
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) =>
+                    setPassword(e.target.value)
+                  }
+                  placeholder="Crie uma senha"
+                  autoComplete="new-password"
+                  required
+                  minLength={6}
+                />
+
+                <button
+                  type="button"
+                  className="eye-button"
+                  onClick={() =>
+                    setShowPassword(!showPassword)
+                  }
+                  aria-label={
+                    showPassword
+                      ? "Ocultar senha"
+                      : "Mostrar senha"
+                  }
+                >
+                  {showPassword ? "🙈" : "👁️"}
+                </button>
+              </div>
             </div>
 
             {/* TERMOS E PRIVACIDADE */}
