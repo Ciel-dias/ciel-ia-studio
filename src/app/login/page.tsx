@@ -3,11 +3,49 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
+
+// Traduz as mensagens de erro do Supabase (em inglês) para português
+function traduzirErro(mensagem: string): string {
+  const m = mensagem.toLowerCase();
+
+  if (m.includes("invalid login credentials")) {
+    return "E-mail ou senha incorretos. Confira os dados e tente novamente.";
+  }
+  if (m.includes("email not confirmed")) {
+    return "Seu e-mail ainda não foi confirmado. Abra a caixa de entrada e clique no link de confirmação que enviamos.";
+  }
+  if (m.includes("already registered") || m.includes("already been registered")) {
+    return "Já existe uma conta com este e-mail. Faça login ou use outro e-mail.";
+  }
+  if (m.includes("password should be at least") || m.includes("password is too short")) {
+    return "A senha precisa ter pelo menos 6 caracteres.";
+  }
+  if (m.includes("unable to validate email") || m.includes("invalid email")) {
+    return "Este e-mail parece inválido. Confira e tente novamente.";
+  }
+  if (m.includes("rate limit") || m.includes("too many")) {
+    return "Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente novamente.";
+  }
+  if (m.includes("signups not allowed") || m.includes("signup is disabled")) {
+    return "O cadastro está temporariamente indisponível. Tente novamente mais tarde.";
+  }
+  if (m.includes("failed to fetch") || m.includes("network")) {
+    return "Falha de conexão. Verifique sua internet e tente novamente.";
+  }
+  if (m.includes("user not found")) {
+    return "Não encontramos uma conta com este e-mail.";
+  }
+  return "Algo deu errado. Tente novamente em alguns instantes.";
+}
+
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -16,6 +54,7 @@ export default function LoginPage() {
 
     setLoading(true);
     setError("");
+    setMessage("");
 
     const { error } = await supabase.auth.signInWithPassword({
       email,
@@ -23,12 +62,43 @@ export default function LoginPage() {
     });
 
     if (error) {
-      setError(error.message);
+      setError(traduzirErro(error.message));
       setLoading(false);
       return;
     }
 
     window.location.href = "/dashboard";
+  }
+
+  async function handleForgotPassword() {
+    setError("");
+    setMessage("");
+
+    if (!email.trim()) {
+      setError(
+        "Digite seu e-mail no campo acima e toque em \u201CEsqueci minha senha\u201D de novo."
+      );
+      return;
+    }
+
+    setSendingReset(true);
+
+    const supabase = createClient();
+
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin + "/redefinir-senha",
+    });
+
+    setSendingReset(false);
+
+    if (error) {
+      setError(traduzirErro(error.message));
+      return;
+    }
+
+    setMessage(
+      "Se existir uma conta com este e-mail, enviamos um link para você criar uma nova senha. Verifique sua caixa de entrada e o spam."
+    );
   }
 
   return (
@@ -194,6 +264,79 @@ export default function LoginPage() {
           box-shadow:
             0 0 10px rgba(70, 199, 255, 0.22),
             inset 0 0 10px rgba(56, 174, 255, 0.05);
+        }
+
+
+        /* OLHO DE MOSTRAR SENHA */
+
+        .password-field {
+          position: relative;
+        }
+
+        .password-field .input {
+          padding-right: 48px;
+        }
+
+        .eye-button {
+          position: absolute;
+          top: 50%;
+          right: 8px;
+          transform: translateY(-50%);
+          width: 38px;
+          height: 38px;
+          border: none;
+          border-radius: 10px;
+          background: transparent;
+          color: #8fdcff;
+          font-size: 18px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+
+        .eye-button:hover {
+          text-shadow: 0 0 10px rgba(75, 199, 255, 0.8);
+        }
+
+        /* ESQUECI MINHA SENHA */
+
+        .forgot {
+          margin: -8px 0 20px;
+          text-align: right;
+        }
+
+        .forgot button {
+          border: none;
+          background: transparent;
+          color: #68d2ff;
+          font-size: 14px;
+          font-weight: 700;
+          cursor: pointer;
+          padding: 4px 0;
+        }
+
+        .forgot button:hover {
+          color: #9be4ff;
+          text-shadow: 0 0 10px rgba(75, 199, 255, 0.8);
+        }
+
+        .forgot button:disabled {
+          opacity: 0.6;
+          cursor: wait;
+        }
+
+        /* SUCESSO */
+
+        .success {
+          margin: 0 0 18px;
+          padding: 12px 14px;
+          border-radius: 10px;
+          border: 1px solid rgba(74, 222, 128, 0.4);
+          background: rgba(20, 83, 45, 0.25);
+          color: #86efac;
+          font-size: 13px;
+          line-height: 1.4;
         }
 
         /* ERROR */
@@ -395,17 +538,48 @@ export default function LoginPage() {
                   Senha
                 </label>
 
-                <input
-                  className="input"
-                  type="password"
-                  value={password}
-                  onChange={(e) =>
-                    setPassword(e.target.value)
-                  }
-                  placeholder="Sua senha"
-                  autoComplete="current-password"
-                  required
-                />
+                <div className="password-field">
+                  <input
+                    className="input"
+                    type={showPassword ? "text" : "password"}
+                    value={password}
+                    onChange={(e) =>
+                      setPassword(e.target.value)
+                    }
+                    placeholder="Sua senha"
+                    autoComplete="current-password"
+                    required
+                  />
+
+                  <button
+                    type="button"
+                    className="eye-button"
+                    onClick={() =>
+                      setShowPassword(!showPassword)
+                    }
+                    aria-label={
+                      showPassword
+                        ? "Ocultar senha"
+                        : "Mostrar senha"
+                    }
+                  >
+                    {showPassword ? "🙈" : "👁️"}
+                  </button>
+                </div>
+              </div>
+
+              {/* ESQUECI MINHA SENHA */}
+
+              <div className="forgot">
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={sendingReset}
+                >
+                  {sendingReset
+                    ? "Enviando..."
+                    : "Esqueci minha senha"}
+                </button>
               </div>
 
               {/* ERRO */}
@@ -413,6 +587,14 @@ export default function LoginPage() {
               {error && (
                 <p className="error">
                   {error}
+                </p>
+              )}
+
+              {/* SUCESSO */}
+
+              {message && (
+                <p className="success">
+                  {message}
                 </p>
               )}
 
