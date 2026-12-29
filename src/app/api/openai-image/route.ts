@@ -1,31 +1,73 @@
-import OpenAI from "openai";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { saveImageCreation } from "@/lib/gallery/save-creation";
+import {
+  createDiamondCharge,
+  DIAMOND_COSTS,
+} from "@/lib/diamonds";
 
-const apiKey = process.env.OPENAI_API_KEY;
-
-const openai = apiKey
-  ? new OpenAI({
-      apiKey,
-    })
-  : null;
+export const runtime = "nodejs";
 
 // =========================================================
 // CIEL IA STUDIO
-// TEXTO → IMAGEM
+// TEXTO → IMAGEM (Kling Image)
+//
+// Antes: OpenAI gpt-image-1 (modelo desligado), qualidade
+// "high" — custo acima do que os Diamantes arrecadam.
+// Agora: Kling kling-v2-1 em /v1/images/generations, o mesmo
+// modelo/família já usado em Imagem → Imagem
+// (multi-image2image), com polling no servidor igual ao
+// daquela rota. Custo ~US$ 0,028/img (R$ 0,16) contra
+// 5 Diamantes (R$ 0,36–0,50 recebidos) — margem saudável.
+// A página continua recebendo `image` como data URL.
 // =========================================================
 
-const IMAGE_COST = 3;
+const IMAGE_COST = DIAMOND_COSTS.textToImage;
+
+const KLING_API_BASE =
+  "https://api-singapore.klingai.com";
+
+const KLING_CREATE_ENDPOINT =
+  `${KLING_API_BASE}/v1/images/generations`;
+
+const KLING_MODEL = "kling-v2-1";
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) =>
+    setTimeout(resolve, milliseconds)
+  );
+}
 
 export async function POST(request: Request) {
   const supabase = await createClient();
+  const charge = createDiamondCharge(
+    supabase,
+    IMAGE_COST
+  );
 
-  let diamondsConsumed = false;
+  // Erro depois da cobrança = estorno (uma única vez,
+  // pela trava do createDiamondCharge).
+  async function errorResponse(
+    body: Record<string, unknown>,
+    status: number
+  ) {
+    const refund = await charge.refund();
+    return NextResponse.json(
+      {
+        ...body,
+        refunded: refund.refunded,
+        refundedDiamonds: refund.refunded
+          ? IMAGE_COST
+          : 0,
+        remainingDiamonds: refund.balance,
+      },
+      { status }
+    );
+  }
 
   try {
     // =======================================================
-    // 1. VERIFICAR USUÁRIO
+    // 1. VERIFICAR USUÁRIO (login obrigatório)
     // =======================================================
 
     const {
@@ -39,21 +81,26 @@ export async function POST(request: Request) {
           success: false,
           error:
             "Você precisa estar conectado para gerar uma imagem.",
+          code: "UNAUTHORIZED",
         },
         { status: 401 }
       );
     }
 
     // =======================================================
-    // 2. VERIFICAR OPENAI
+    // 2. VERIFICAR KLING
     // =======================================================
 
-    if (!openai) {
+    const klingApiKey =
+      process.env.KLING_API_KEY ||
+      process.env.CHAVE_API_KLING;
+
+    if (!klingApiKey) {
       return NextResponse.json(
         {
           success: false,
           error:
-            "OPENAI_API_KEY não está configurada nas variáveis de ambiente da Vercel.",
+            "KLING_API_KEY não está configurada nas variáveis de ambiente da Vercel.",
         },
         { status: 500 }
       );
@@ -66,7 +113,11 @@ export async function POST(request: Request) {
     const body = await request.json();
 
     const prompt = body?.prompt;
-    const aspectRatio = body?.aspect_ratio || "1:1";
+    const aspectRatio = ["1:1", "16:9", "9:16"].includes(
+      body?.aspect_ratio
+    )
+      ? body.aspect_ratio
+      : "1:1";
 
     if (!prompt || typeof prompt !== "string") {
       return NextResponse.json(
@@ -78,7 +129,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const cleanPrompt = prompt.trim();
+    const cleanPrompt = prompt.trim().slice(0, 2500);
 
     if (!cleanPrompt) {
       return NextResponse.json(
@@ -91,290 +142,270 @@ export async function POST(request: Request) {
     }
 
     // =======================================================
-    // 4. DEFINIR PROPORÇÃO
+    // 4. CONSUMIR 5 DIAMANTES (antes de chamar a Kling;
+    //    sem saldo, bloqueia sem gastar na API)
     // =======================================================
 
-    let size:
-      | "1024x1024"
-      | "1536x1024"
-      | "1024x1536";
+    const charged = await charge.charge();
 
-    switch (aspectRatio) {
-      case "16:9":
-        size = "1536x1024";
-        break;
-
-      case "9:16":
-        size = "1024x1536";
-        break;
-
-      case "1:1":
-      default:
-        size = "1024x1024";
-        break;
-    }
-
-    // =======================================================
-    // 5. CONSUMIR 3 DIAMANTES
-    // =======================================================
-
-    const {
-      data: diamondResult,
-      error: consumeError,
-    } = await supabase.rpc("use_diamonds", {
-      amount: IMAGE_COST,
-    });
-
-    if (consumeError) {
-      console.error(
-        "Erro ao consumir Diamantes:",
-        consumeError
-      );
-
-      const errorMessage =
-        consumeError.message?.toLowerCase() || "";
-
-      if (
-        errorMessage.includes("saldo insuficiente")
-      ) {
-        return NextResponse.json(
-          {
-            success: false,
-            error:
-              "Você não possui Diamantes suficientes para gerar esta imagem.",
-            code: "INSUFFICIENT_DIAMONDS",
-          },
-          { status: 402 }
-        );
-      }
-
-      if (
-        errorMessage.includes("não autenticado")
-      ) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "Usuário não autenticado.",
-          },
-          { status: 401 }
-        );
-      }
-
+    if (!charged.ok) {
       return NextResponse.json(
         {
           success: false,
           error:
-            "Não foi possível verificar seus Diamantes.",
+            charged.code === "INSUFFICIENT_DIAMONDS"
+              ? "Você não possui Diamantes suficientes para gerar esta imagem."
+              : charged.error,
+          code: charged.code,
         },
-        { status: 500 }
+        { status: charged.status }
       );
     }
 
-    diamondsConsumed = true;
-
-    const remainingDiamonds =
-      diamondResult?.balance ?? null;
-
     // =======================================================
-    // 6. GERAR IMAGEM — GPT IMAGE 1
-    // QUALIDADE HIGH AUTOMÁTICA
+    // 5. CRIAR TAREFA NA KLING
     // =======================================================
 
-    try {
-      const result = await openai.images.generate({
-        model: "gpt-image-1",
-        prompt: cleanPrompt,
-        size,
-        quality: "high",
-        n: 1,
-      });
-
-      // =====================================================
-      // 7. VERIFICAR RESULTADO
-      // =====================================================
-
-      const imageData = result.data?.[0];
-
-      if (!imageData) {
-        throw new Error(
-          "A OpenAI não retornou nenhuma imagem."
-        );
+    const createResponse = await fetch(
+      KLING_CREATE_ENDPOINT,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${klingApiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model_name: KLING_MODEL,
+          prompt: cleanPrompt,
+          negative_prompt: "",
+          n: 1,
+          aspect_ratio: aspectRatio,
+        }),
+        cache: "no-store",
       }
+    );
 
-      const base64Image = imageData.b64_json;
+    const createData = await createResponse
+      .json()
+      .catch(() => null);
 
-      if (!base64Image) {
-        throw new Error(
-          "A OpenAI não retornou os dados da imagem."
-        );
-      }
-
-      // =====================================================
-      // 7.1 SALVAR NA GALERIA (Meus projetos)
-      // =====================================================
-
-      await saveImageCreation({
-        supabase,
-        userId: user.id,
-        prompt: cleanPrompt,
-        bytes: Buffer.from(base64Image, "base64"),
-        contentType: "image/png",
-        sourceTool: "texto-imagem",
-      });
-
-      // =====================================================
-      // 8. SUCESSO
-      // =====================================================
-
-      return NextResponse.json({
-        success: true,
-
-        image:
-          `data:image/png;base64,${base64Image}`,
-
-        prompt: cleanPrompt,
-
-        model: "gpt-image-1",
-
-        quality: "high",
-
-        size,
-
-        aspectRatio,
-
-        diamondsUsed: IMAGE_COST,
-
-        remainingDiamonds,
-      });
-    } catch (openaiError: unknown) {
+    if (
+      !createResponse.ok ||
+      Number(createData?.code ?? 0) !== 0
+    ) {
       console.error(
-        "Erro na geração da imagem pela OpenAI:",
-        openaiError
+        "Kling não criou a tarefa de imagem:",
+        createData
       );
-
-      // =====================================================
-      // 9. ESTORNAR OS 3 DIAMANTES
-      // =====================================================
-
-      let refunded = false;
-      let refundResult: any = null;
-
-      if (diamondsConsumed) {
-        const {
-          data,
-          error: refundError,
-        } = await supabase.rpc(
-          "refund_diamonds",
-          {
-            amount: IMAGE_COST,
-          }
-        );
-
-        refundResult = data;
-
-        if (refundError) {
-          console.error(
-            "ERRO CRÍTICO: não foi possível estornar os Diamantes:",
-            refundError
-          );
-        } else {
-          refunded = true;
-        }
-      }
-
-      // =====================================================
-      // 10. MENSAGEM DE ERRO
-      // =====================================================
-
-      let errorMessage =
-        "Não foi possível gerar a imagem com a OpenAI.";
-
-      if (openaiError instanceof Error) {
-        errorMessage =
-          openaiError.message;
-      }
-
-      return NextResponse.json(
+      return errorResponse(
         {
           success: false,
-
-          error: errorMessage,
-
-          refunded,
-
-          refundedDiamonds:
-            refunded
-              ? IMAGE_COST
-              : 0,
-
-          remainingDiamonds:
-            refundResult?.balance ?? null,
+          error:
+            createData?.message ||
+            "A Kling não conseguiu criar a tarefa de geração da imagem.",
         },
-        { status: 500 }
+        createResponse.status >= 400
+          ? createResponse.status
+          : 502
       );
     }
+
+    const taskId = createData?.data?.task_id;
+
+    if (!taskId) {
+      console.error(
+        "Kling não retornou task_id:",
+        createData
+      );
+      return errorResponse(
+        {
+          success: false,
+          error: "A Kling não retornou o ID da tarefa.",
+        },
+        502
+      );
+    }
+
+    // =======================================================
+    // 6. CONSULTAR TAREFA (polling, igual Imagem → Imagem)
+    // =======================================================
+
+    const maxAttempts = 45;
+
+    for (
+      let attempt = 0;
+      attempt < maxAttempts;
+      attempt++
+    ) {
+      await wait(2000);
+
+      const statusResponse = await fetch(
+        `${KLING_CREATE_ENDPOINT}/${encodeURIComponent(taskId)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${klingApiKey}`,
+            "Content-Type": "application/json",
+          },
+          cache: "no-store",
+        }
+      );
+
+      const statusData = await statusResponse
+        .json()
+        .catch(() => null);
+
+      if (!statusResponse.ok) {
+        console.error(
+          "Erro consultando Kling:",
+          statusData
+        );
+        return errorResponse(
+          {
+            success: false,
+            error:
+              statusData?.message ||
+              "Erro ao consultar a tarefa da Kling.",
+            taskId,
+          },
+          statusResponse.status >= 400
+            ? statusResponse.status
+            : 502
+        );
+      }
+
+      const taskStatus =
+        statusData?.data?.task_status;
+
+      if (taskStatus === "succeed") {
+        const generatedImageUrl =
+          statusData?.data?.task_result?.images?.[0]
+            ?.url;
+
+        if (!generatedImageUrl) {
+          return errorResponse(
+            {
+              success: false,
+              error:
+                "A Kling concluiu a geração, mas não retornou a URL da imagem.",
+              taskId,
+            },
+            502
+          );
+        }
+
+        // Baixa para manter o formato que a página espera
+        // (image como data URL) e salvar na galeria.
+        const imageResponse = await fetch(
+          generatedImageUrl
+        );
+
+        if (!imageResponse.ok) {
+          return errorResponse(
+            {
+              success: false,
+              error:
+                "A Kling gerou a imagem, mas o servidor não conseguiu baixá-la.",
+              taskId,
+            },
+            502
+          );
+        }
+
+        const imageBuffer =
+          await imageResponse.arrayBuffer();
+
+        const contentType =
+          imageResponse.headers.get("content-type") ||
+          "image/png";
+
+        const base64Image = Buffer.from(
+          imageBuffer
+        ).toString("base64");
+
+        await saveImageCreation({
+          supabase,
+          userId: user.id,
+          prompt: cleanPrompt,
+          bytes: Buffer.from(imageBuffer),
+          contentType,
+          externalUrl: generatedImageUrl,
+          sourceTool: "texto-imagem",
+          providerTaskId: taskId,
+        });
+
+        return NextResponse.json({
+          success: true,
+
+          image:
+            `data:${contentType};base64,${base64Image}`,
+
+          prompt: cleanPrompt,
+
+          model: KLING_MODEL,
+
+          aspectRatio,
+
+          taskId,
+
+          diamondsUsed: IMAGE_COST,
+
+          remainingDiamonds: charge.balance,
+        });
+      }
+
+      if (taskStatus === "failed") {
+        return errorResponse(
+          {
+            success: false,
+            error:
+              statusData?.data?.task_status_msg ||
+              statusData?.message ||
+              "A Kling falhou ao gerar a imagem.",
+            taskId,
+          },
+          502
+        );
+      }
+
+      // submitted / processing: continua o loop.
+    }
+
+    // =======================================================
+    // 7. TIMEOUT (estorna; a tarefa pode ainda concluir na
+    //    Kling — risco conhecido, igual Imagem → Imagem)
+    // =======================================================
+
+    console.error(
+      "Timeout aguardando Kling:",
+      taskId
+    );
+
+    return errorResponse(
+      {
+        success: false,
+        error:
+          "A Kling demorou mais que o esperado para concluir a imagem. Tente novamente.",
+        taskId,
+      },
+      504
+    );
   } catch (error: unknown) {
     console.error(
       "Erro interno na API de imagem:",
       error
     );
 
-    // =======================================================
-    // 11. ESTORNO DE SEGURANÇA
-    // =======================================================
-
-    if (diamondsConsumed) {
-      const {
-        data: refundResult,
-        error: refundError,
-      } = await supabase.rpc(
-        "refund_diamonds",
-        {
-          amount: IMAGE_COST,
-        }
-      );
-
-      if (refundError) {
-        console.error(
-          "ERRO CRÍTICO: falha no estorno de segurança:",
-          refundError
-        );
-      }
-
-      return NextResponse.json(
-        {
-          success: false,
-
-          error:
-            error instanceof Error
-              ? error.message
-              : "Não foi possível processar a geração da imagem.",
-
-          refunded:
-            !refundError,
-
-          refundedDiamonds:
-            !refundError
-              ? IMAGE_COST
-              : 0,
-
-          remainingDiamonds:
-            refundResult?.balance ?? null,
-        },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json(
+    // Estorno de segurança (trava impede duplicar).
+    return errorResponse(
       {
         success: false,
-
         error:
           error instanceof Error
             ? error.message
             : "Não foi possível processar a geração da imagem.",
       },
-      { status: 500 }
+      500
     );
   }
 }
