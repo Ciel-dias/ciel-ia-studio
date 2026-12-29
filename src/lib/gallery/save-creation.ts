@@ -270,3 +270,136 @@ export async function failVideoCreation(params: {
     console.error("Galeria: falha ao marcar vídeo como falho:", error);
   }
 }
+
+/**
+ * Vídeo falhou DEPOIS de aceito pela Kling (cobrança já feita):
+ * reivindica o estorno de forma atômica para nunca devolver em dobro.
+ *
+ * Só a consulta que conseguir mudar a linha de "processing" para
+ * "failed" (UPDATE condicional) recebe o custo para estornar; as
+ * demais (polling repetido, outra aba, usuário diferente) recebem
+ * null. Sem custo registrado em metadata (tarefa antiga ou registro
+ * que falhou), marca como falho e NÃO estorna — sem registro
+ * confiável, não arriscamos estorno duplicado/indevido.
+ */
+export async function claimFailedVideoRefund(params: {
+  supabase: SupabaseServerClient;
+  userId: string;
+  providerTaskId: string;
+}): Promise<{ diamondsCost: number } | null> {
+  try {
+    const { data: existing } = await params.supabase
+      .from("creations")
+      .select("id, status, metadata")
+      .eq("user_id", params.userId)
+      .eq("provider_task_id", params.providerTaskId)
+      .maybeSingle();
+
+    if (!existing || existing.status !== "processing") {
+      return null;
+    }
+
+    const metadata =
+      existing.metadata &&
+      typeof existing.metadata === "object"
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+
+    const cost = Number(metadata.diamondsCost);
+    const alreadyRefunded =
+      metadata.diamondsRefunded === true;
+
+    const { data: claimed, error } = await params.supabase
+      .from("creations")
+      .update({
+        status: "failed",
+        metadata: {
+          ...metadata,
+          diamondsRefunded: true,
+          diamondsRefundClaimedAt:
+            new Date().toISOString(),
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .eq("user_id", params.userId)
+      .eq("status", "processing")
+      .select("id");
+
+    if (error) {
+      console.error(
+        "Galeria: erro ao reivindicar estorno do vídeo:",
+        error.message
+      );
+      return null;
+    }
+
+    if (!claimed || claimed.length === 0) {
+      // Outra consulta já reivindicou (ou já concluiu).
+      return null;
+    }
+
+    if (
+      alreadyRefunded ||
+      !Number.isFinite(cost) ||
+      cost <= 0
+    ) {
+      return null;
+    }
+
+    return { diamondsCost: cost };
+  } catch (error) {
+    console.error(
+      "Galeria: falha ao reivindicar estorno do vídeo:",
+      error
+    );
+    return null;
+  }
+}
+
+/**
+ * O estorno reivindicado falhou no banco: devolve a linha para
+ * "processing" sem a marca de estornado, para a próxima consulta
+ * de status tentar de novo (em vez de o usuário perder os Diamantes).
+ */
+export async function releaseFailedVideoRefundClaim(params: {
+  supabase: SupabaseServerClient;
+  userId: string;
+  providerTaskId: string;
+}): Promise<void> {
+  try {
+    const { data: existing } = await params.supabase
+      .from("creations")
+      .select("id, metadata")
+      .eq("user_id", params.userId)
+      .eq("provider_task_id", params.providerTaskId)
+      .maybeSingle();
+
+    if (!existing) return;
+
+    const metadata =
+      existing.metadata &&
+      typeof existing.metadata === "object"
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+
+    await params.supabase
+      .from("creations")
+      .update({
+        status: "processing",
+        metadata: {
+          ...metadata,
+          diamondsRefunded: false,
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .eq("user_id", params.userId)
+      .eq("status", "failed");
+  } catch (error) {
+    console.error(
+      "Galeria: falha ao liberar reivindicação de estorno:",
+      error
+    );
+  }
+}
