@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import {
+  claimFailedVideoRefund,
   completeVideoCreation,
-  failVideoCreation,
   getOptionalUser,
+  releaseFailedVideoRefundClaim,
   saveVideoTask,
 } from "@/lib/gallery/save-creation";
+import {
+  createDiamondCharge,
+  videoCost,
+  type DiamondCharge,
+} from "@/lib/diamonds";
 
 export const runtime = "nodejs";
 
@@ -233,15 +239,50 @@ export async function GET(
     if (
       taskStatus === "failed"
     ) {
+      /*
+       * ESTORNO TARDIO: a tarefa falhou depois de aceita.
+       * claimFailedVideoRefund reivindica de forma atômica
+       * (só uma consulta ganha), então nunca estorna em dobro.
+       * Sem registro/custo na galeria, não estorna.
+       */
+      let refunded = false;
+      let refundedDiamonds = 0;
+      let remainingDiamonds: number | null = null;
+
       try {
         const supabase = await createClient();
         const user = await getOptionalUser(supabase);
         if (user) {
-          await failVideoCreation({
-            supabase,
-            userId: user.id,
-            providerTaskId: taskId,
-          });
+          const claim =
+            await claimFailedVideoRefund({
+              supabase,
+              userId: user.id,
+              providerTaskId: taskId,
+            });
+
+          if (claim) {
+            const { data, error: refundError } =
+              await supabase.rpc("refund_diamonds", {
+                amount: claim.diamondsCost,
+              });
+
+            if (refundError) {
+              console.error(
+                "ERRO CRÍTICO: estorno do vídeo falhou:",
+                refundError
+              );
+              await releaseFailedVideoRefundClaim({
+                supabase,
+                userId: user.id,
+                providerTaskId: taskId,
+              });
+            } else {
+              refunded = true;
+              refundedDiamonds = claim.diamondsCost;
+              remainingDiamonds =
+                data?.balance ?? null;
+            }
+          }
         }
       } catch (galleryError) {
         console.error("Galeria:", galleryError);
@@ -257,6 +298,12 @@ export async function GET(
         message:
           data?.task_status_msg ||
           "A Kling não conseguiu gerar o vídeo.",
+
+        refunded,
+
+        refundedDiamonds,
+
+        remainingDiamonds,
 
         klingResponse:
           klingData,
@@ -323,10 +370,34 @@ export async function GET(
 export async function POST(
   request: NextRequest
 ) {
+  const supabase = await createClient();
+  let charge: DiamondCharge | null = null;
+
+  // Erro depois da cobrança = estorno (uma única vez).
+  async function errorResponse(
+    body: Record<string, unknown>,
+    init?: { status?: number }
+  ) {
+    const refund = charge
+      ? await charge.refund()
+      : { refunded: false, balance: null };
+    return NextResponse.json(
+      {
+        ...body,
+        refunded: refund.refunded,
+        refundedDiamonds: refund.refunded
+          ? charge?.amount ?? 0
+          : 0,
+        remainingDiamonds: refund.balance,
+      },
+      init
+    );
+  }
+
   const apiKey = getApiKey();
 
   if (!apiKey) {
-    return NextResponse.json(
+    return await errorResponse(
       {
         status: "error",
 
@@ -375,30 +446,14 @@ export async function POST(
         : "5";
 
     /*
-     * Qualidade:
-     *
-     * std = Standard
-     * pro = Pro
-     *
-     * Padrão: pro
+     * Essencial (preço aprovado): kling-v2-6, modo std,
+     * sem som — FIXOS no servidor. Modelo/modo/som vindos
+     * do navegador são ignorados, para ninguém gerar
+     * pro/com som pagando o preço do Essencial.
      */
-    const mode =
-      body?.mode === "std"
-        ? "std"
-        : "pro";
+    const mode = "std";
 
-    /*
-     * Som:
-     *
-     * on
-     * off
-     *
-     * Padrão: off
-     */
-    const sound =
-      body?.sound === "on"
-        ? "on"
-        : "off";
+    const sound = "off";
 
     /*
      * Segundo frame opcional.
@@ -415,7 +470,7 @@ export async function POST(
      * Verificação da imagem.
      */
     if (!image) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -431,7 +486,7 @@ export async function POST(
     if (
       typeof image !== "string"
     ) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -453,7 +508,7 @@ export async function POST(
         "blob:"
       )
     ) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -493,7 +548,7 @@ export async function POST(
       if (
         commaIndex === -1
       ) {
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -536,7 +591,7 @@ export async function POST(
           klingImage
         )
       ) {
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -556,7 +611,7 @@ export async function POST(
         klingImage.length >
         14_000_000
       ) {
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -629,7 +684,7 @@ export async function POST(
         if (
           commaIndex === -1
         ) {
-          return NextResponse.json(
+          return await errorResponse(
             {
               status: "error",
 
@@ -656,7 +711,7 @@ export async function POST(
           "blob:"
         )
       ) {
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -701,6 +756,50 @@ export async function POST(
           Boolean(imageTail),
       }
     );
+
+    /*
+     * LOGIN OBRIGATÓRIO + COBRANÇA (Essencial)
+     *
+     * Vídeo 5s = 40 Diamantes, 10s = 80. Desconto ANTES
+     * de chamar a Kling; sem saldo, bloqueia (402).
+     */
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+
+    if (userError || !user) {
+      return await errorResponse(
+        {
+          status: "error",
+          message:
+            "Você precisa estar conectado para gerar um vídeo.",
+          code: "UNAUTHORIZED",
+        },
+        { status: 401 }
+      );
+    }
+
+    charge = createDiamondCharge(
+      supabase,
+      videoCost(duration)
+    );
+
+    const charged = await charge.charge();
+
+    if (!charged.ok) {
+      return await errorResponse(
+        {
+          status: "error",
+          message:
+            charged.code === "INSUFFICIENT_DIAMONDS"
+              ? "Você não possui Diamantes suficientes para gerar este vídeo."
+              : charged.error,
+          code: charged.code,
+        },
+        { status: charged.status }
+      );
+    }
 
     /*
      * Envia para a Kling.
@@ -775,7 +874,7 @@ export async function POST(
           )
         )
       ) {
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -795,7 +894,7 @@ export async function POST(
         );
       }
 
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -830,7 +929,7 @@ export async function POST(
         klingData.code
       ) !== 0
     ) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -865,7 +964,7 @@ export async function POST(
      * criada corretamente.
      */
     if (!taskId) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -885,17 +984,39 @@ export async function POST(
      * Galeria: registra o vídeo como "processando".
      */
     try {
-      const supabase = await createClient();
-      const user = await getOptionalUser(supabase);
-      if (user) {
-        await saveVideoTask({
+      const metadata = {
+        duration,
+        mode,
+        sound,
+        diamondsCost: charge.amount,
+        diamondsRefunded: false,
+      };
+
+      let saved = await saveVideoTask({
+        supabase,
+        userId: user.id,
+        prompt,
+        providerTaskId: taskId,
+        sourceTool: "imagem-video",
+        metadata,
+      });
+
+      if (!saved) {
+        saved = await saveVideoTask({
           supabase,
           userId: user.id,
           prompt,
           providerTaskId: taskId,
           sourceTool: "imagem-video",
-          metadata: { duration, mode },
+          metadata,
         });
+      }
+
+      if (!saved) {
+        console.error(
+          "ERRO CRÍTICO: vídeo cobrado sem registro na galeria; estorno tardio não será possível.",
+          taskId
+        );
       }
     } catch (galleryError) {
       console.error("Galeria:", galleryError);
@@ -927,6 +1048,10 @@ export async function POST(
 
         sound,
 
+        diamondsUsed: charge.amount,
+
+        remainingDiamonds: charge.balance,
+
         klingStatus:
           klingResponse.status,
 
@@ -943,7 +1068,7 @@ export async function POST(
       error
     );
 
-    return NextResponse.json(
+    return await errorResponse(
       {
         status: "error",
 
