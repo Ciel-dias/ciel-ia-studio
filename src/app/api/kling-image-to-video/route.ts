@@ -1,4 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+import {
+  completeVideoCreation,
+  failVideoCreation,
+  getOptionalUser,
+  saveVideoTask,
+} from "@/lib/gallery/save-creation";
 
 export const runtime = "nodejs";
 
@@ -181,6 +188,25 @@ export async function GET(
             video?.video_url ??
             null;
 
+      /*
+       * Galeria: baixa o vídeo para o Storage (link da Kling expira).
+       */
+      try {
+        const supabase = await createClient();
+        const user = await getOptionalUser(supabase);
+        if (user && videoUrl) {
+          await completeVideoCreation({
+            supabase,
+            userId: user.id,
+            providerTaskId: taskId,
+            videoUrl,
+            sourceTool: "imagem-video",
+          });
+        }
+      } catch (galleryError) {
+        console.error("Galeria:", galleryError);
+      }
+
       return NextResponse.json({
         status: "success",
 
@@ -207,6 +233,20 @@ export async function GET(
     if (
       taskStatus === "failed"
     ) {
+      try {
+        const supabase = await createClient();
+        const user = await getOptionalUser(supabase);
+        if (user) {
+          await failVideoCreation({
+            supabase,
+            userId: user.id,
+            providerTaskId: taskId,
+          });
+        }
+      } catch (galleryError) {
+        console.error("Galeria:", galleryError);
+      }
+
       return NextResponse.json({
         status: "error",
 
@@ -839,6 +879,26 @@ export async function POST(
           status: 502,
         }
       );
+    }
+
+    /*
+     * Galeria: registra o vídeo como "processando".
+     */
+    try {
+      const supabase = await createClient();
+      const user = await getOptionalUser(supabase);
+      if (user) {
+        await saveVideoTask({
+          supabase,
+          userId: user.id,
+          prompt,
+          providerTaskId: taskId,
+          sourceTool: "imagem-video",
+          metadata: { duration, mode },
+        });
+      }
+    } catch (galleryError) {
+      console.error("Galeria:", galleryError);
     }
 
     /*
