@@ -15,7 +15,7 @@ export type CreationType = "prompt" | "image" | "video";
 function makeTitle(prompt?: string | null, fallback = "Criação"): string {
   const clean = (prompt || "").trim().replace(/\s+/g, " ");
   if (!clean) return fallback;
-  return clean.length > 80 ? `${clean.slice(0, 80)}…` : clean;
+  return clean.length > 60 ? `${clean.slice(0, 60)}…` : clean;
 }
 
 function extensionFor(contentType: string, fallback: string): string {
