@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import Diamond from "@/components/Diamond";
 
-const IMAGE_COST = 3;
+const IMAGE_COST = 5;
 
 export default function TextoImagemPage() {
   const [prompt, setPrompt] = useState("");
@@ -1203,7 +1203,7 @@ export default function TextoImagemPage() {
                       </h3>
 
                       <p className="result-info">
-                        GPT Image 1 • Qualidade High •{" "}
+                        Kling Image •{" "}
                         {result.aspectRatio}
                       </p>
                     </>
