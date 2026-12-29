@@ -26,6 +26,44 @@ const TYPE_LABEL: Record<Creation["type"], string> = {
   prompt: "Prompts",
 };
 
+
+const INSTRUCAO_INTERNA =
+  "Crie um prompt profissional, detalhado e de alta qualidade";
+
+/** Extrai a ideia real do usuário de um texto salvo antigo. */
+function ideiaReal(texto: string | null): string | null {
+  if (!texto) return null;
+  const m = texto.match(
+    /A ideia do usuário é:\s*([\s\S]*?)\s*Transforme essa ideia/
+  );
+  if (m?.[1]?.trim()) return m[1].trim();
+  return texto.trim().startsWith(INSTRUCAO_INTERNA)
+    ? null
+    : texto;
+}
+
+/**
+ * Título exibido no card. Cards antigos salvaram a instrução
+ * interna como título; nesses casos mostra a ideia real (ou um
+ * trecho do prompt gerado), sem alterar nem apagar o salvo.
+ */
+function tituloExibicao(criacao: Creation): string {
+  const titulo = criacao.title?.trim();
+  if (titulo && !titulo.startsWith(INSTRUCAO_INTERNA)) {
+    return titulo;
+  }
+  const ideia = ideiaReal(criacao.prompt);
+  const base = ideia || criacao.content?.trim() || "";
+  if (!base) return TYPE_LABEL[criacao.type];
+  const limpo = base.replace(/\s+/g, " ");
+  return limpo.length > 60 ? `${limpo.slice(0, 60)}…` : limpo;
+}
+
+/** Prompt usado no Reutilizar: ideia real, sem instrução interna. */
+function promptReutilizavel(criacao: Creation): string {
+  return ideiaReal(criacao.prompt) ?? criacao.content ?? "";
+}
+
 export default function ProjetosPage() {
   const [filtro, setFiltro] =
     useState<FilterType>("Todos");
@@ -1368,10 +1406,7 @@ export default function ProjetosPage() {
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
                             src={url}
-                            alt={
-                              criacao.title ??
-                              "Imagem criada"
-                            }
+                            alt={tituloExibicao(criacao)}
                             className="creation-media"
                           />
                         </button>
@@ -1394,10 +1429,7 @@ export default function ProjetosPage() {
                         </div>
                       )}
 
-                      <h2>
-                        {criacao.title ??
-                          TYPE_LABEL[criacao.type]}
-                      </h2>
+                      <h2>{tituloExibicao(criacao)}</h2>
 
                       <div className="creation-date">
                         {data}
@@ -1417,7 +1449,8 @@ export default function ProjetosPage() {
                         </p>
                       ) : criacao.prompt ? (
                         <p className="creation-prompt">
-                          {criacao.prompt}
+                          {ideiaReal(criacao.prompt) ??
+                            criacao.prompt}
                         </p>
                       ) : null}
 
@@ -1472,7 +1505,7 @@ export default function ProjetosPage() {
                         {criacao.prompt ? (
                           <a
                             href={`/criar-prompts?prompt=${encodeURIComponent(
-                              criacao.prompt
+                              promptReutilizavel(criacao)
                             )}`}
                           >
                             ♻️ Reutilizar
@@ -1653,14 +1686,15 @@ export default function ProjetosPage() {
                     ampliada.external_url ??
                     undefined
                   }
-                  alt={ampliada.title ?? "Imagem criada"}
+                  alt={tituloExibicao(ampliada)}
                   className="lightbox-media"
                 />
               )}
 
               {ampliada.prompt ? (
                 <p className="lightbox-prompt">
-                  {ampliada.prompt}
+                  {ideiaReal(ampliada.prompt) ??
+                    ampliada.prompt}
                 </p>
               ) : null}
 
