@@ -1823,10 +1823,12 @@ export default function ImagemVideoPage() {
 
               <div className="credits">
 
-                💎 Seus créditos:{" "}
+                💎 Custo:{" "}
 
                 <strong>
-                  30
+                  {duration === "10 segundos"
+                    ? "80 Diamantes"
+                    : "40 Diamantes"}
                 </strong>
 
               </div>
