@@ -15,6 +15,8 @@ const PROMPT_COST = 1;
 
 export async function POST(request: Request) {
   const supabase = await createClient();
+  let diamondConsumed = false;
+  let diamondRefunded = false;
 
   try {
     /*
@@ -132,6 +134,8 @@ export async function POST(request: Request) {
       );
     }
 
+    diamondConsumed = true;
+
     /*
      * Novo saldo depois da cobrança
      */
@@ -208,6 +212,8 @@ export async function POST(request: Request) {
           "ERRO CRÍTICO: não foi possível estornar o Diamante:",
           refundError
         );
+      } else {
+        diamondRefunded = true;
       }
 
       let errorMessage =
@@ -235,6 +241,20 @@ export async function POST(request: Request) {
       "Erro interno na API de geração:",
       error
     );
+
+    // Estorno de segurança: se o Diamante foi cobrado e algo
+    // falhou fora do bloco da OpenAI, devolve uma única vez.
+    if (diamondConsumed && !diamondRefunded) {
+      const { error: refundError } = await supabase.rpc(
+        "refund_one_diamond"
+      );
+      if (refundError) {
+        console.error(
+          "ERRO CRÍTICO: falha no estorno de segurança:",
+          refundError
+        );
+      }
+    }
 
     let errorMessage =
       "Não foi possível processar a solicitação.";
