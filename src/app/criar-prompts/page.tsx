@@ -13,6 +13,16 @@ export default function CriarPrompts() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  // Reutilizar prompt vindo da galeria (Meus projetos)
+  useEffect(() => {
+    const reutilizar = new URLSearchParams(
+      window.location.search
+    ).get("prompt");
+    if (reutilizar) {
+      setIdeia(reutilizar);
+    }
+  }, []);
+
   const [balance, setBalance] = useState<number | null>(null);
   const [balanceLoading, setBalanceLoading] =
     useState(true);
