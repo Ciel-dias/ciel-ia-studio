@@ -160,10 +160,20 @@ export async function POST(request: Request) {
       /*
        * 6.1 Salva na galeria (Meus projetos)
        */
+      // Título/pedido salvo = ideia real do usuário, nunca a
+      // instrução interna montada pela página Criar Prompts.
+      const ideaFromBody =
+        typeof body?.idea === "string" ? body.idea.trim() : "";
+      const ideaMatch = cleanPrompt.match(
+        /A ideia do usuário é:\s*([\s\S]*?)\s*Transforme essa ideia/
+      );
+      const userIdea =
+        ideaFromBody || ideaMatch?.[1]?.trim() || cleanPrompt;
+
       await savePromptCreation({
         supabase,
         userId: user.id,
-        input: cleanPrompt,
+        input: userIdea,
         output: response.output_text,
         sourceTool: "criar-prompts",
       });
