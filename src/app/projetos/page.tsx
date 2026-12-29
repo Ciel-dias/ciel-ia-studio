@@ -1,43 +1,172 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
 
 type FilterType = "Todos" | "Imagens" | "Vídeos" | "Prompts";
+
+type Creation = {
+  id: string;
+  type: "prompt" | "image" | "video";
+  title: string | null;
+  prompt: string | null;
+  content: string | null;
+  storage_path: string | null;
+  external_url: string | null;
+  source_tool: string | null;
+  status: "processing" | "ready" | "failed";
+  provider_task_id: string | null;
+  created_at: string;
+  signedUrl?: string | null;
+};
+
+const TYPE_LABEL: Record<Creation["type"], string> = {
+  image: "Imagens",
+  video: "Vídeos",
+  prompt: "Prompts",
+};
 
 export default function ProjetosPage() {
   const [filtro, setFiltro] =
     useState<FilterType>("Todos");
+  const [criacoes, setCriacoes] = useState<Creation[]>([]);
+  const [carregando, setCarregando] = useState(true);
+  const [logado, setLogado] = useState<boolean | null>(null);
+  const [erro, setErro] = useState("");
+  const [copiado, setCopiado] = useState<string | null>(null);
 
-  const projetos = [
-    {
-      tipo: "Imagens",
-      icon: "🖼️",
-      titulo: "Minhas imagens",
-      descricao:
-        "Suas criações de Texto → Imagem e Imagem → Imagem aparecerão aqui.",
-    },
-    {
-      tipo: "Vídeos",
-      icon: "🎬",
-      titulo: "Meus vídeos",
-      descricao:
-        "Seus vídeos gerados por IA aparecerão aqui.",
-    },
-    {
-      tipo: "Prompts",
-      icon: "✨",
-      titulo: "Meus prompts",
-      descricao:
-        "Seus prompts criados e aprimorados com IA aparecerão aqui.",
-    },
-  ];
+  const carregar = useCallback(async () => {
+    const supabase = createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  const projetosFiltrados =
-    filtro === "Todos"
-      ? projetos
-      : projetos.filter(
-          (projeto) => projeto.tipo === filtro
+    if (!user) {
+      setLogado(false);
+      setCarregando(false);
+      return;
+    }
+    setLogado(true);
+
+    const { data, error } = await supabase
+      .from("creations")
+      .select(
+        "id,type,title,prompt,content,storage_path,external_url,source_tool,status,provider_task_id,created_at"
+      )
+      .order("created_at", { ascending: false })
+      .limit(100);
+
+    if (error) {
+      console.error("Erro ao carregar galeria:", error);
+      setErro(
+        "Não foi possível carregar suas criações agora."
+      );
+      setCarregando(false);
+      return;
+    }
+
+    const lista = (data ?? []) as Creation[];
+
+    // Vídeos ainda processando: pergunta o status para a Kling
+    // (a rota guarda o arquivo na galeria quando fica pronto).
+    const pendentes = lista.filter(
+      (c) =>
+        c.type === "video" &&
+        c.status === "processing" &&
+        c.provider_task_id
+    );
+    if (pendentes.length > 0) {
+      await Promise.allSettled(
+        pendentes.map((c) => {
+          const rota =
+            c.source_tool === "imagem-video"
+              ? "/api/kling-image-to-video"
+              : "/api/kling-text-to-video";
+          return fetch(
+            `${rota}?taskId=${encodeURIComponent(
+              c.provider_task_id as string
+            )}`
+          );
+        })
+      );
+      // Recarrega uma vez para pegar os que ficaram prontos.
+      const { data: atualizada } = await supabase
+        .from("creations")
+        .select(
+          "id,type,title,prompt,content,storage_path,external_url,source_tool,status,provider_task_id,created_at"
+        )
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (atualizada) {
+        lista.splice(
+          0,
+          lista.length,
+          ...(atualizada as Creation[])
         );
+      }
+    }
+
+    // Links temporários e seguros para ver/baixar os arquivos.
+    await Promise.all(
+      lista.map(async (c) => {
+        if (c.storage_path) {
+          const { data: signed } = await supabase.storage
+            .from("creations")
+            .createSignedUrl(c.storage_path, 60 * 60);
+          c.signedUrl = signed?.signedUrl ?? null;
+        }
+      })
+    );
+
+    setCriacoes(lista);
+    setCarregando(false);
+  }, []);
+
+  useEffect(() => {
+    carregar();
+  }, [carregar]);
+
+  const filtradas =
+    filtro === "Todos"
+      ? criacoes
+      : criacoes.filter(
+          (c) => TYPE_LABEL[c.type] === filtro
+        );
+
+  async function apagar(criacao: Creation) {
+    if (
+      !window.confirm(
+        "Apagar esta criação da sua galeria?"
+      )
+    ) {
+      return;
+    }
+    const supabase = createClient();
+    if (criacao.storage_path) {
+      await supabase.storage
+        .from("creations")
+        .remove([criacao.storage_path]);
+    }
+    const { error } = await supabase
+      .from("creations")
+      .delete()
+      .eq("id", criacao.id);
+    if (!error) {
+      setCriacoes((atual) =>
+        atual.filter((c) => c.id !== criacao.id)
+      );
+    }
+  }
+
+  async function copiar(texto: string, id: string) {
+    try {
+      await navigator.clipboard.writeText(texto);
+      setCopiado(id);
+      setTimeout(() => setCopiado(null), 2000);
+    } catch {
+      // clipboard indisponível: usuário pode selecionar o texto
+    }
+  }
 
   return (
     <>
@@ -634,6 +763,53 @@ export default function ProjetosPage() {
             rgba(43, 167, 255, 0.5);
         }
 
+        .creation-media {
+          width: 100%;
+          border-radius: 14px;
+          margin-bottom: 14px;
+          background: rgba(4, 12, 24, 0.6);
+        }
+
+        .creation-prompt {
+          white-space: pre-wrap;
+          word-break: break-word;
+          max-height: 180px;
+          overflow-y: auto;
+          text-align: left;
+        }
+
+        .creation-date {
+          color: #8997a9;
+          font-size: 13px;
+          margin-bottom: 12px;
+        }
+
+        .creation-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          margin-top: 14px;
+        }
+
+        .creation-actions a,
+        .creation-actions button {
+          padding: 8px 14px;
+          border-radius: 999px;
+          border: 1px solid rgba(100, 180, 255, 0.35);
+          background: rgba(20, 119, 190, 0.18);
+          color: #cfeaff;
+          font-size: 13px;
+          font-weight: 700;
+          text-decoration: none;
+          cursor: pointer;
+        }
+
+        .creation-actions .danger {
+          border-color: rgba(255, 120, 150, 0.45);
+          background: rgba(190, 20, 60, 0.16);
+          color: #ffd3de;
+        }
+
         /* =========================
            RODAPÉ
         ========================= */
@@ -988,74 +1164,196 @@ export default function ProjetosPage() {
           </div>
 
           {/* =========================
-              CARDS
+              GALERIA
           ========================= */}
 
-          <div className="projects-grid">
-
-            {projetosFiltrados.map(
-              (projeto) => (
-
-                <article
-                  key={projeto.tipo}
-                  className="project-card"
-                >
-
-                  <div>
-
-                    <div className="project-icon">
-                      {projeto.icon}
-                    </div>
-
-                    <h2>
-                      {projeto.titulo}
-                    </h2>
-
-                    <p>
-                      {projeto.descricao}
-                    </p>
-
-                    <span className="project-type">
-                      {projeto.tipo}
-                    </span>
-
-                  </div>
-
-                </article>
-
-              )
-            )}
-
-          </div>
-
-          {/* =========================
-              SUAS CRIAÇÕES
-          ========================= */}
-
-          <div className="empty">
-
-            <div className="empty-icon">
-              🚀
+          {carregando ? (
+            <div className="empty">
+              <div className="empty-icon">⏳</div>
+              <h2>Carregando suas criações…</h2>
             </div>
+          ) : logado === false ? (
+            <div className="empty">
+              <div className="empty-icon">🔐</div>
+              <h2>Entre para ver seus projetos</h2>
+              <p>
+                Suas criações ficam salvas na sua
+                conta. Faça login para acessá-las.
+              </p>
+              <a href="/login" className="create-button">
+                Entrar
+              </a>
+            </div>
+          ) : erro ? (
+            <div className="empty">
+              <div className="empty-icon">⚠️</div>
+              <h2>Algo deu errado</h2>
+              <p>{erro}</p>
+              <button
+                type="button"
+                className="create-button"
+                onClick={() => {
+                  setCarregando(true);
+                  setErro("");
+                  carregar();
+                }}
+              >
+                Tentar de novo
+              </button>
+            </div>
+          ) : filtradas.length === 0 ? (
+            <div className="empty">
+              <div className="empty-icon">🚀</div>
+              <h2>
+                {criacoes.length === 0
+                  ? "Suas criações aparecerão aqui"
+                  : "Nada nesta categoria ainda"}
+              </h2>
+              <p>
+                Quando você gerar imagens, vídeos e
+                prompts, eles serão salvos
+                automaticamente nesta área.
+              </p>
+              <a
+                href="/criar-prompts"
+                className="create-button"
+              >
+                ✨ Começar uma criação
+              </a>
+            </div>
+          ) : (
+            <div className="projects-grid">
+              {filtradas.map((criacao) => {
+                const url =
+                  criacao.signedUrl ??
+                  criacao.external_url;
+                const data = new Date(
+                  criacao.created_at
+                ).toLocaleDateString("pt-BR");
+                return (
+                  <article
+                    key={criacao.id}
+                    className="project-card"
+                  >
+                    <div>
+                      {criacao.type === "image" &&
+                      url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={url}
+                          alt={
+                            criacao.title ??
+                            "Imagem criada"
+                          }
+                          className="creation-media"
+                        />
+                      ) : criacao.type === "video" &&
+                        url &&
+                        criacao.status === "ready" ? (
+                        <video
+                          src={url}
+                          controls
+                          playsInline
+                          className="creation-media"
+                        />
+                      ) : (
+                        <div className="project-icon">
+                          {criacao.type === "image"
+                            ? "🖼️"
+                            : criacao.type === "video"
+                              ? "🎬"
+                              : "✨"}
+                        </div>
+                      )}
 
-            <h2>
-              Suas criações aparecerão aqui
-            </h2>
+                      <h2>
+                        {criacao.title ??
+                          TYPE_LABEL[criacao.type]}
+                      </h2>
 
-            <p>
-              Quando você começar a gerar
-              imagens, vídeos e prompts,
-              eles serão organizados nesta área.
-            </p>
+                      <div className="creation-date">
+                        {data}
+                        {criacao.status ===
+                        "processing"
+                          ? " · ⏳ gerando…"
+                          : criacao.status ===
+                              "failed"
+                            ? " · ❌ falhou"
+                            : ""}
+                      </div>
 
-            <a
-              href="/criar-prompts"
-              className="create-button"
-            >
-              ✨ Começar uma criação
-            </a>
+                      {criacao.type === "prompt" &&
+                      criacao.content ? (
+                        <p className="creation-prompt">
+                          {criacao.content}
+                        </p>
+                      ) : criacao.prompt ? (
+                        <p className="creation-prompt">
+                          {criacao.prompt}
+                        </p>
+                      ) : null}
 
-          </div>
+                      <span className="project-type">
+                        {TYPE_LABEL[criacao.type]}
+                      </span>
+
+                      <div className="creation-actions">
+                        {url &&
+                        criacao.status === "ready" ? (
+                          <a
+                            href={url}
+                            download
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            ⬇️ Baixar
+                          </a>
+                        ) : null}
+
+                        {criacao.prompt ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copiar(
+                                criacao.content ??
+                                  criacao.prompt ??
+                                  "",
+                                criacao.id
+                              )
+                            }
+                          >
+                            {copiado === criacao.id
+                              ? "✅ Copiado!"
+                              : "📋 Copiar prompt"}
+                          </button>
+                        ) : null}
+
+                        {criacao.prompt ? (
+                          <a
+                            href={`/criar-prompts?prompt=${encodeURIComponent(
+                              criacao.prompt
+                            )}`}
+                          >
+                            ♻️ Reutilizar
+                          </a>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            apagar(criacao)
+                          }
+                        >
+                          🗑️ Apagar
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
 
         </section>
 
