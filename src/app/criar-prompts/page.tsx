@@ -98,6 +98,7 @@ export default function CriarPrompts() {
         },
 
         body: JSON.stringify({
+          idea: ideia.trim(),
           prompt: `Crie um prompt profissional, detalhado e de alta qualidade para criação de conteúdo com inteligência artificial.
 
 A ideia do usuário é:
