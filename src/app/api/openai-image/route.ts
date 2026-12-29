@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { saveImageCreation } from "@/lib/gallery/save-creation";
 
 const apiKey = process.env.OPENAI_API_KEY;
 
@@ -207,6 +208,19 @@ export async function POST(request: Request) {
           "A OpenAI não retornou os dados da imagem."
         );
       }
+
+      // =====================================================
+      // 7.1 SALVAR NA GALERIA (Meus projetos)
+      // =====================================================
+
+      await saveImageCreation({
+        supabase,
+        userId: user.id,
+        prompt: cleanPrompt,
+        bytes: Buffer.from(base64Image, "base64"),
+        contentType: "image/png",
+        sourceTool: "texto-imagem",
+      });
 
       // =====================================================
       // 8. SUCESSO
