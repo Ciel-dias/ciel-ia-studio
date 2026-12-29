@@ -402,7 +402,7 @@ export default function ImagemImagemPage() {
 
       if (!returnedImageUrl) {
         throw new Error(
-          "A OpenAI não retornou uma imagem."
+          "A Kling não retornou uma imagem."
         );
       }
 
@@ -417,7 +417,7 @@ export default function ImagemImagemPage() {
       );
 
       setResultMessage(
-        "Imagem criada com sucesso pela OpenAI."
+        "Imagem criada com sucesso pela Kling."
       );
     } catch (error) {
       console.error(
@@ -1590,10 +1590,10 @@ export default function ImagemImagemPage() {
 
               <div className="credits">
 
-                💎 Seus créditos:{" "}
+                💎 Custo:{" "}
 
                 <strong>
-                  30
+                  5 Diamantes
                 </strong>
 
               </div>
@@ -1636,7 +1636,7 @@ export default function ImagemImagemPage() {
                       src={
                         resultImageUrl
                       }
-                      alt="Imagem gerada pela OpenAI"
+                      alt="Imagem gerada pela Kling"
                       className="preview-image"
                     />
 
