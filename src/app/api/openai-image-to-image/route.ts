@@ -1,4 +1,9 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+import {
+  getOptionalUser,
+  saveImageCreation,
+} from "@/lib/gallery/save-creation";
 
 export const runtime = "nodejs";
 
@@ -742,6 +747,29 @@ export async function POST(
         console.log(
           "========================================"
         );
+
+        /*
+         * Salva na galeria (Meus projetos), se estiver logado.
+         * Falha aqui não afeta a resposta.
+         */
+        try {
+          const supabase = await createClient();
+          const user = await getOptionalUser(supabase);
+          if (user) {
+            await saveImageCreation({
+              supabase,
+              userId: user.id,
+              prompt,
+              bytes: Buffer.from(imageBuffer),
+              contentType,
+              externalUrl: generatedImageUrl,
+              sourceTool: "imagem-imagem",
+              providerTaskId: taskId ?? null,
+            });
+          }
+        } catch (galleryError) {
+          console.error("Galeria:", galleryError);
+        }
 
         return NextResponse.json({
           status: "success",
