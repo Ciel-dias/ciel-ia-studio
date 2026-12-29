@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { saveImageCreation } from "@/lib/gallery/save-creation";
 import {
-  getOptionalUser,
-  saveImageCreation,
-} from "@/lib/gallery/save-creation";
+  createDiamondCharge,
+  DIAMOND_COSTS,
+  type DiamondCharge,
+} from "@/lib/diamonds";
 
 export const runtime = "nodejs";
 
@@ -90,7 +92,51 @@ REGRAS IMPORTANTES:
 export async function POST(
   request: Request
 ) {
+  const supabase = await createClient();
+  let charge: DiamondCharge | null = null;
+
+  // Erro depois da cobrança = estorno (uma única vez).
+  async function errorResponse(
+    body: Record<string, unknown>,
+    init?: { status?: number }
+  ) {
+    const refund = charge
+      ? await charge.refund()
+      : { refunded: false, balance: null };
+    return NextResponse.json(
+      {
+        ...body,
+        refunded: refund.refunded,
+        refundedDiamonds: refund.refunded
+          ? DIAMOND_COSTS.imageToImage
+          : 0,
+        remainingDiamonds: refund.balance,
+      },
+      init
+    );
+  }
+
   try {
+    /*
+     * LOGIN OBRIGATÓRIO (cobrança de Diamantes)
+     */
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+
+    if (userError || !user) {
+      return await errorResponse(
+        {
+          status: "error",
+          message:
+            "Você precisa estar conectado para gerar uma imagem.",
+          code: "UNAUTHORIZED",
+        },
+        { status: 401 }
+      );
+    }
+
     /*
      * =================================================
      * CHAVE DA KLING
@@ -112,7 +158,7 @@ export async function POST(
         "KLING_API_KEY / CHAVE_API_KLING não configurada."
       );
 
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -155,7 +201,7 @@ export async function POST(
      */
 
     if (!image) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -168,7 +214,7 @@ export async function POST(
     }
 
     if (!prompt) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -200,7 +246,7 @@ export async function POST(
         aspectRatio
       )
     ) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -231,7 +277,7 @@ export async function POST(
       image.length >
       MAX_BASE64_LENGTH
     ) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -248,7 +294,7 @@ export async function POST(
       image2.length >
         MAX_BASE64_LENGTH
     ) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -272,7 +318,7 @@ export async function POST(
       );
 
     if (!image1Base64) {
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -322,7 +368,7 @@ export async function POST(
         );
 
       if (!image2Base64) {
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
             message:
@@ -397,6 +443,31 @@ export async function POST(
      * =================================================
      */
 
+    /*
+     * COBRANÇA: 5 Diamantes ANTES de chamar a Kling.
+     * Sem saldo, bloqueia (402) sem gastar na API.
+     */
+    charge = createDiamondCharge(
+      supabase,
+      DIAMOND_COSTS.imageToImage
+    );
+
+    const charged = await charge.charge();
+
+    if (!charged.ok) {
+      return await errorResponse(
+        {
+          status: "error",
+          message:
+            charged.code === "INSUFFICIENT_DIAMONDS"
+              ? "Você não possui Diamantes suficientes para gerar esta imagem."
+              : charged.error,
+          code: charged.code,
+        },
+        { status: charged.status }
+      );
+    }
+
     const createResponse =
       await fetch(
         KLING_CREATE_ENDPOINT,
@@ -465,7 +536,7 @@ export async function POST(
         createData
       );
 
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
 
@@ -500,7 +571,7 @@ export async function POST(
         createData
       );
 
-      return NextResponse.json(
+      return await errorResponse(
         {
           status: "error",
           message:
@@ -591,7 +662,7 @@ export async function POST(
           statusData
         );
 
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -635,7 +706,7 @@ export async function POST(
             statusData
           );
 
-          return NextResponse.json(
+          return await errorResponse(
             {
               status: "error",
 
@@ -677,7 +748,7 @@ export async function POST(
             imageResponse.status
           );
 
-          return NextResponse.json(
+          return await errorResponse(
             {
               status: "error",
 
@@ -753,9 +824,7 @@ export async function POST(
          * Falha aqui não afeta a resposta.
          */
         try {
-          const supabase = await createClient();
-          const user = await getOptionalUser(supabase);
-          if (user) {
+          {
             await saveImageCreation({
               supabase,
               userId: user.id,
@@ -795,6 +864,12 @@ export async function POST(
           style,
 
           taskId,
+
+          diamondsUsed:
+            DIAMOND_COSTS.imageToImage,
+
+          remainingDiamonds:
+            charge?.balance ?? null,
         });
       }
 
@@ -819,7 +894,7 @@ export async function POST(
           failureMessage
         );
 
-        return NextResponse.json(
+        return await errorResponse(
           {
             status: "error",
 
@@ -855,7 +930,7 @@ export async function POST(
       taskId
     );
 
-    return NextResponse.json(
+    return await errorResponse(
       {
         status: "error",
 
@@ -901,7 +976,7 @@ export async function POST(
       error?.message ||
       "";
 
-    return NextResponse.json(
+    return await errorResponse(
       {
         status: "error",
 
