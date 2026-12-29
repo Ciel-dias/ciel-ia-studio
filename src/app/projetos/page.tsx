@@ -34,6 +34,7 @@ export default function ProjetosPage() {
   const [logado, setLogado] = useState<boolean | null>(null);
   const [erro, setErro] = useState("");
   const [copiado, setCopiado] = useState<string | null>(null);
+  const [ampliada, setAmpliada] = useState<Creation | null>(null);
 
   const carregar = useCallback(async () => {
     const supabase = createClient();
@@ -125,6 +126,21 @@ export default function ProjetosPage() {
   useEffect(() => {
     carregar();
   }, [carregar]);
+
+  // Lightbox: fecha com Esc e trava a rolagem do fundo.
+  useEffect(() => {
+    if (!ampliada) return;
+    function aoTeclar(e: KeyboardEvent) {
+      if (e.key === "Escape") setAmpliada(null);
+    }
+    document.addEventListener("keydown", aoTeclar);
+    const overflowAnterior = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", aoTeclar);
+      document.body.style.overflow = overflowAnterior;
+    };
+  }, [ampliada]);
 
   const filtradas =
     filtro === "Todos"
@@ -810,6 +826,108 @@ export default function ProjetosPage() {
           color: #ffd3de;
         }
 
+        .creation-media-button {
+          display: block;
+          width: 100%;
+          padding: 0;
+          border: none;
+          background: none;
+          cursor: zoom-in;
+        }
+
+        .creation-media-button .creation-media {
+          display: block;
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .creation-media-button:hover .creation-media {
+          box-shadow: 0 0 14px rgba(85, 211, 255, 0.55);
+        }
+
+        /* =========================
+           LIGHTBOX (clique pra ampliar)
+        ========================= */
+
+        .lightbox {
+          position: fixed;
+          inset: 0;
+          z-index: 1000;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 20px;
+          background: rgba(2, 8, 18, 0.92);
+          backdrop-filter: blur(6px);
+        }
+
+        .lightbox-inner {
+          position: relative;
+          width: min(960px, 100%);
+          max-height: 92vh;
+          overflow-y: auto;
+          padding: 18px;
+          border-radius: 20px;
+          border: 1px solid rgba(100, 180, 255, 0.35);
+          background: linear-gradient(180deg, rgba(10, 28, 50, 0.98), rgba(4, 14, 28, 0.98));
+          box-shadow: 0 0 24px rgba(43, 167, 255, 0.35);
+          color: #eaf6ff;
+        }
+
+        .lightbox-media {
+          display: block;
+          width: 100%;
+          max-height: 72vh;
+          object-fit: contain;
+          border-radius: 14px;
+          background: rgba(4, 12, 24, 0.6);
+        }
+
+        .lightbox-close {
+          position: absolute;
+          top: 10px;
+          right: 10px;
+          z-index: 2;
+          width: 40px;
+          height: 40px;
+          border-radius: 999px;
+          border: 1px solid rgba(100, 180, 255, 0.45);
+          background: rgba(6, 20, 38, 0.85);
+          color: #cfeaff;
+          font-size: 18px;
+          font-weight: 800;
+          cursor: pointer;
+        }
+
+        .lightbox-prompt {
+          white-space: pre-wrap;
+          word-break: break-word;
+          max-height: 140px;
+          overflow-y: auto;
+          text-align: left;
+          color: #c9d9ea;
+          line-height: 1.5;
+        }
+
+        .lightbox-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          margin-top: 14px;
+        }
+
+        .lightbox-actions a,
+        .lightbox-actions button {
+          padding: 10px 18px;
+          border-radius: 999px;
+          border: 1px solid rgba(100, 180, 255, 0.35);
+          background: rgba(20, 119, 190, 0.18);
+          color: #cfeaff;
+          font-size: 14px;
+          font-weight: 700;
+          text-decoration: none;
+          cursor: pointer;
+        }
+
         /* =========================
            RODAPÉ
         ========================= */
@@ -1238,15 +1356,25 @@ export default function ProjetosPage() {
                     <div>
                       {criacao.type === "image" &&
                       url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={url}
-                          alt={
-                            criacao.title ??
-                            "Imagem criada"
+                        <button
+                          type="button"
+                          className="creation-media-button"
+                          onClick={() =>
+                            setAmpliada(criacao)
                           }
-                          className="creation-media"
-                        />
+                          aria-label="Ampliar imagem"
+                          title="Clique para ampliar"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={url}
+                            alt={
+                              criacao.title ??
+                              "Imagem criada"
+                            }
+                            className="creation-media"
+                          />
+                        </button>
                       ) : criacao.type === "video" &&
                         url &&
                         criacao.status === "ready" ? (
@@ -1298,6 +1426,19 @@ export default function ProjetosPage() {
                       </span>
 
                       <div className="creation-actions">
+                        {url &&
+                        criacao.status === "ready" &&
+                        criacao.type !== "prompt" ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAmpliada(criacao)
+                            }
+                          >
+                            🔍 Ampliar
+                          </button>
+                        ) : null}
+
                         {url &&
                         criacao.status === "ready" ? (
                           <a
@@ -1470,6 +1611,97 @@ export default function ProjetosPage() {
           </div>
 
         </footer>
+
+        {ampliada ? (
+          <div
+            className="lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Visualização ampliada"
+            onClick={() => setAmpliada(null)}
+          >
+            <div
+              className="lightbox-inner"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="lightbox-close"
+                onClick={() => setAmpliada(null)}
+                aria-label="Fechar"
+              >
+                ✕
+              </button>
+
+              {ampliada.type === "video" ? (
+                <video
+                  src={
+                    ampliada.signedUrl ??
+                    ampliada.external_url ??
+                    undefined
+                  }
+                  controls
+                  autoPlay
+                  playsInline
+                  className="lightbox-media"
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={
+                    ampliada.signedUrl ??
+                    ampliada.external_url ??
+                    undefined
+                  }
+                  alt={ampliada.title ?? "Imagem criada"}
+                  className="lightbox-media"
+                />
+              )}
+
+              {ampliada.prompt ? (
+                <p className="lightbox-prompt">
+                  {ampliada.prompt}
+                </p>
+              ) : null}
+
+              <div className="lightbox-actions">
+                <a
+                  href={
+                    ampliada.signedUrl ??
+                    ampliada.external_url ??
+                    "#"
+                  }
+                  download
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  ⬇️ Baixar
+                </a>
+                {ampliada.prompt ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copiar(
+                        ampliada.prompt ?? "",
+                        ampliada.id
+                      )
+                    }
+                  >
+                    {copiado === ampliada.id
+                      ? "✅ Copiado!"
+                      : "📋 Copiar prompt"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setAmpliada(null)}
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
       </main>
     </>
