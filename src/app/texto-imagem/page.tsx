@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import Diamond from "@/components/Diamond";
 
-const IMAGE_COST = 5;
+const IMAGE_COST = 8;
 
 export default function TextoImagemPage() {
   const [prompt, setPrompt] = useState("");
