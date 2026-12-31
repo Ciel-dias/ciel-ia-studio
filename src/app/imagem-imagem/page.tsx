@@ -1593,7 +1593,7 @@ export default function ImagemImagemPage() {
                 💎 Custo:{" "}
 
                 <strong>
-                  5 Diamantes
+                  8 Diamantes
                 </strong>
 
               </div>
