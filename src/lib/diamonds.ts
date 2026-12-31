@@ -3,8 +3,10 @@ import { createClient } from "@/lib/supabase/server";
 /*
  * Cobrança de Diamantes (etapa 3) — padrão único das rotas de geração.
  *
- * Valores aprovados por Maciel em 2026-12-29:
- *   Prompt 1 · Texto→Imagem 5 · Imagem→Imagem 5
+ * Valores aprovados por Maciel em 2026-12-29
+ * (imagem subiu de 5 para 8 em 2026-12-31, com a
+ * migração para Kling Image 4.0 2K):
+ *   Prompt 1 · Texto→Imagem 8 · Imagem→Imagem 8
  *   Vídeo 5s 40 · Vídeo 10s 80 (Essencial: kling-v2-6, std, sem som)
  *
  * Regras:
@@ -21,8 +23,8 @@ type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
 
 export const DIAMOND_COSTS = {
   prompt: 1,
-  textToImage: 5,
-  imageToImage: 5,
+  textToImage: 8,
+  imageToImage: 8,
   video5s: 40,
   video10s: 80,
 } as const;
