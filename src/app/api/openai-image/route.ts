@@ -5,38 +5,27 @@ import {
   createDiamondCharge,
   DIAMOND_COSTS,
 } from "@/lib/diamonds";
+import {
+  generateKlingImage4,
+  KlingImageError,
+  KLING_IMAGE_MODEL,
+} from "@/lib/kling-image-4";
 
 export const runtime = "nodejs";
 
 // =========================================================
 // CIEL IA STUDIO
-// TEXTO → IMAGEM (Kling Image)
+// TEXTO → IMAGEM (Kling Image 4.0, 2K)
 //
-// Antes: OpenAI gpt-image-1 (modelo desligado), qualidade
-// "high" — custo acima do que os Diamantes arrecadam.
-// Agora: Kling kling-v2-1 em /v1/images/generations, o mesmo
-// modelo/família já usado em Imagem → Imagem
-// (multi-image2image), com polling no servidor igual ao
-// daquela rota. Custo ~US$ 0,028/img (R$ 0,16) contra
-// 5 Diamantes (R$ 0,36–0,50 recebidos) — margem saudável.
+// Migrado em 2026-12-31 do kling-v2-1 (família Advanced)
+// para a Image 4.0 (Flagship), pacote Trial comprado por
+// Maciel. Custo 16 unidades (~R$ 0,36/img) contra
+// 8 Diamantes (R$ 0,58–0,79) — margem saudável.
+// Chamada/polling em src/lib/kling-image-4.ts.
 // A página continua recebendo `image` como data URL.
 // =========================================================
 
 const IMAGE_COST = DIAMOND_COSTS.textToImage;
-
-const KLING_API_BASE =
-  "https://api-singapore.klingai.com";
-
-const KLING_CREATE_ENDPOINT =
-  `${KLING_API_BASE}/v1/images/generations`;
-
-const KLING_MODEL = "kling-v2-1";
-
-function wait(milliseconds: number): Promise<void> {
-  return new Promise((resolve) =>
-    setTimeout(resolve, milliseconds)
-  );
-}
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -142,7 +131,7 @@ export async function POST(request: Request) {
     }
 
     // =======================================================
-    // 4. CONSUMIR 5 DIAMANTES (antes de chamar a Kling;
+    // 4. CONSUMIR 8 DIAMANTES (antes de chamar a Kling;
     //    sem saldo, bloqueia sem gastar na API)
     // =======================================================
 
@@ -163,233 +152,94 @@ export async function POST(request: Request) {
     }
 
     // =======================================================
-    // 5. CRIAR TAREFA NA KLING
+    // 5. GERAR NA KLING IMAGE 4.0 (cria + polling)
     // =======================================================
 
-    const createResponse = await fetch(
-      KLING_CREATE_ENDPOINT,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${klingApiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model_name: KLING_MODEL,
-          prompt: cleanPrompt,
-          negative_prompt: "",
-          n: 1,
-          aspect_ratio: aspectRatio,
-        }),
-        cache: "no-store",
+    let generatedImageUrl: string;
+    let taskId: string;
+
+    try {
+      const result = await generateKlingImage4({
+        apiKey: klingApiKey,
+        contents: [
+          { type: "prompt", text: cleanPrompt },
+        ],
+        aspectRatio,
+      });
+      generatedImageUrl = result.imageUrl;
+      taskId = result.taskId;
+    } catch (klingError) {
+      if (klingError instanceof KlingImageError) {
+        return errorResponse(
+          {
+            success: false,
+            error: klingError.message,
+            taskId: klingError.taskId,
+          },
+          klingError.status
+        );
       }
+      throw klingError;
+    }
+
+    // Baixa para manter o formato que a página espera
+    // (image como data URL) e salvar na galeria.
+    const imageResponse = await fetch(
+      generatedImageUrl
     );
 
-    const createData = await createResponse
-      .json()
-      .catch(() => null);
-
-    if (
-      !createResponse.ok ||
-      Number(createData?.code ?? 0) !== 0
-    ) {
-      console.error(
-        "Kling não criou a tarefa de imagem:",
-        createData
-      );
+    if (!imageResponse.ok) {
       return errorResponse(
         {
           success: false,
           error:
-            createData?.message ||
-            "A Kling não conseguiu criar a tarefa de geração da imagem.",
-        },
-        createResponse.status >= 400
-          ? createResponse.status
-          : 502
-      );
-    }
-
-    const taskId = createData?.data?.task_id;
-
-    if (!taskId) {
-      console.error(
-        "Kling não retornou task_id:",
-        createData
-      );
-      return errorResponse(
-        {
-          success: false,
-          error: "A Kling não retornou o ID da tarefa.",
+            "A Kling gerou a imagem, mas o servidor não conseguiu baixá-la.",
+          taskId,
         },
         502
       );
     }
 
-    // =======================================================
-    // 6. CONSULTAR TAREFA (polling, igual Imagem → Imagem)
-    // =======================================================
+    const imageBuffer =
+      await imageResponse.arrayBuffer();
 
-    const maxAttempts = 45;
+    const contentType =
+      imageResponse.headers.get("content-type") ||
+      "image/png";
 
-    for (
-      let attempt = 0;
-      attempt < maxAttempts;
-      attempt++
-    ) {
-      await wait(2000);
+    const base64Image = Buffer.from(
+      imageBuffer
+    ).toString("base64");
 
-      const statusResponse = await fetch(
-        `${KLING_CREATE_ENDPOINT}/${encodeURIComponent(taskId)}`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${klingApiKey}`,
-            "Content-Type": "application/json",
-          },
-          cache: "no-store",
-        }
-      );
+    await saveImageCreation({
+      supabase,
+      userId: user.id,
+      prompt: cleanPrompt,
+      bytes: Buffer.from(imageBuffer),
+      contentType,
+      externalUrl: generatedImageUrl,
+      sourceTool: "texto-imagem",
+      providerTaskId: taskId,
+    });
 
-      const statusData = await statusResponse
-        .json()
-        .catch(() => null);
+    return NextResponse.json({
+      success: true,
 
-      if (!statusResponse.ok) {
-        console.error(
-          "Erro consultando Kling:",
-          statusData
-        );
-        return errorResponse(
-          {
-            success: false,
-            error:
-              statusData?.message ||
-              "Erro ao consultar a tarefa da Kling.",
-            taskId,
-          },
-          statusResponse.status >= 400
-            ? statusResponse.status
-            : 502
-        );
-      }
+      image:
+        `data:${contentType};base64,${base64Image}`,
 
-      const taskStatus =
-        statusData?.data?.task_status;
+      prompt: cleanPrompt,
 
-      if (taskStatus === "succeed") {
-        const generatedImageUrl =
-          statusData?.data?.task_result?.images?.[0]
-            ?.url;
+      model: KLING_IMAGE_MODEL,
 
-        if (!generatedImageUrl) {
-          return errorResponse(
-            {
-              success: false,
-              error:
-                "A Kling concluiu a geração, mas não retornou a URL da imagem.",
-              taskId,
-            },
-            502
-          );
-        }
+      aspectRatio,
 
-        // Baixa para manter o formato que a página espera
-        // (image como data URL) e salvar na galeria.
-        const imageResponse = await fetch(
-          generatedImageUrl
-        );
+      taskId,
 
-        if (!imageResponse.ok) {
-          return errorResponse(
-            {
-              success: false,
-              error:
-                "A Kling gerou a imagem, mas o servidor não conseguiu baixá-la.",
-              taskId,
-            },
-            502
-          );
-        }
+      diamondsUsed: IMAGE_COST,
 
-        const imageBuffer =
-          await imageResponse.arrayBuffer();
-
-        const contentType =
-          imageResponse.headers.get("content-type") ||
-          "image/png";
-
-        const base64Image = Buffer.from(
-          imageBuffer
-        ).toString("base64");
-
-        await saveImageCreation({
-          supabase,
-          userId: user.id,
-          prompt: cleanPrompt,
-          bytes: Buffer.from(imageBuffer),
-          contentType,
-          externalUrl: generatedImageUrl,
-          sourceTool: "texto-imagem",
-          providerTaskId: taskId,
-        });
-
-        return NextResponse.json({
-          success: true,
-
-          image:
-            `data:${contentType};base64,${base64Image}`,
-
-          prompt: cleanPrompt,
-
-          model: KLING_MODEL,
-
-          aspectRatio,
-
-          taskId,
-
-          diamondsUsed: IMAGE_COST,
-
-          remainingDiamonds: charge.balance,
-        });
-      }
-
-      if (taskStatus === "failed") {
-        return errorResponse(
-          {
-            success: false,
-            error:
-              statusData?.data?.task_status_msg ||
-              statusData?.message ||
-              "A Kling falhou ao gerar a imagem.",
-            taskId,
-          },
-          502
-        );
-      }
-
-      // submitted / processing: continua o loop.
-    }
-
-    // =======================================================
-    // 7. TIMEOUT (estorna; a tarefa pode ainda concluir na
-    //    Kling — risco conhecido, igual Imagem → Imagem)
-    // =======================================================
-
-    console.error(
-      "Timeout aguardando Kling:",
-      taskId
-    );
-
-    return errorResponse(
-      {
-        success: false,
-        error:
-          "A Kling demorou mais que o esperado para concluir a imagem. Tente novamente.",
-        taskId,
-      },
-      504
-    );
+      remainingDiamonds: charge.balance,
+    });
   } catch (error: unknown) {
     console.error(
       "Erro interno na API de imagem:",
