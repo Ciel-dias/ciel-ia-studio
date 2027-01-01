@@ -403,3 +403,68 @@ export async function releaseFailedVideoRefundClaim(params: {
     );
   }
 }
+
+/**
+ * Vídeo pronto a partir de bytes já baixados (ex.: Venice devolve
+ * o MP4 no corpo do /video/retrieve, sem URL pública).
+ * Atualiza a linha "processing" da tarefa ou cria uma nova.
+ */
+export async function completeVideoCreationBytes(params: {
+  supabase: SupabaseServerClient;
+  userId: string;
+  providerTaskId: string;
+  bytes: ArrayBuffer | Buffer;
+  contentType?: string;
+  sourceTool: string;
+  prompt?: string | null;
+}): Promise<string | null> {
+  try {
+    const { data: existing } = await params.supabase
+      .from("creations")
+      .select("id, status, storage_path")
+      .eq("user_id", params.userId)
+      .eq("provider_task_id", params.providerTaskId)
+      .maybeSingle();
+
+    if (existing?.status === "ready" && existing.storage_path) {
+      return existing.id;
+    }
+
+    const id =
+      existing?.id ??
+      (await insertCreation(params.supabase, {
+        user_id: params.userId,
+        type: "video",
+        title: makeTitle(params.prompt, "Meu vídeo"),
+        prompt: params.prompt ?? null,
+        source_tool: params.sourceTool,
+        status: "processing",
+        provider_task_id: params.providerTaskId,
+      }));
+    if (!id) return null;
+
+    const storagePath = await uploadToGallery(
+      params.supabase,
+      params.userId,
+      id,
+      params.bytes,
+      params.contentType || "video/mp4",
+      "mp4"
+    );
+
+    await params.supabase
+      .from("creations")
+      .update({
+        status: "ready",
+        storage_path: storagePath,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("user_id", params.userId);
+
+    return id;
+  } catch (error) {
+    console.error("Galeria: falha ao concluir vídeo (bytes):", error);
+    return null;
+  }
+}

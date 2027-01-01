@@ -27,6 +27,10 @@ export const DIAMOND_COSTS = {
   imageToImage: 8,
   video5s: 40,
   video10s: 80,
+  // +18 (Venice), liberado p/ logados em 2027-01-01:
+  // mesma tabela p/ não drenar o saldo Venice do Maciel
+  adultoImage: 8,
+  adultoVideo5s: 40,
 } as const;
 
 export function videoCost(duration: string): number {

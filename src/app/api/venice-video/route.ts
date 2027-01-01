@@ -1,109 +1,185 @@
 import { NextResponse } from "next/server";
 import {
-  requireVeniceAdmin,
+  requireAdultoUser,
   veniceHeaders,
+  veniceErrorMessage,
   VENICE_BASE,
   VENICE_VIDEO_MODEL,
-} from "@/lib/venice-admin";
+} from "@/lib/venice-adulto";
+import { createDiamondCharge, DIAMOND_COSTS } from "@/lib/diamonds";
+import {
+  saveVideoTask,
+  completeVideoCreationBytes,
+  claimFailedVideoRefund,
+  releaseFailedVideoRefundClaim,
+} from "@/lib/gallery/save-creation";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
 
 /*
- * TESTE +18 — Vídeo Venice (MiniMax H3 Chili, modelo adulto).
- * Fluxo: POST cria (quote + queue) · GET ?queueId= consulta.
- * Só admin. Sem Diamantes. Não salva na galeria.
- * Docs: docs.venice.ai/guides/media/video-generation
- *       docs.venice.ai/models/minimax-h3-chili (5s ≈ US$ 0,15)
+ * Vídeo +18 5s (Venice MiniMax H3 Chili) — usuário logado.
+ * POST: cobra 40 Diamantes, enfileira na Venice e registra
+ * na galeria como "processing" com diamondsCost no metadata.
+ * GET ?queueId=: consulta /video/retrieve; pronto = baixa o
+ * MP4, salva em Meus projetos e devolve data URL; falha após
+ * aceito = estorno tardio único (claimFailedVideoRefund).
  */
+
+const VIDEO_COST = DIAMOND_COSTS.adultoVideo5s;
+const DURATION = "5s";
+
 export async function POST(request: Request) {
-  const guard = await requireVeniceAdmin();
+  const guard = await requireAdultoUser();
   if (!guard.ok) return guard.response;
+  const { supabase, userId, apiKey } = guard;
+
+  const charge = createDiamondCharge(supabase, VIDEO_COST);
+
+  async function errorResponse(
+    body: Record<string, unknown>,
+    status: number
+  ) {
+    const refund = await charge.refund();
+    return NextResponse.json(
+      {
+        ...body,
+        refunded: refund.refunded,
+        refundedDiamonds: refund.refunded ? VIDEO_COST : 0,
+        remainingDiamonds: refund.balance,
+      },
+      { status }
+    );
+  }
 
   try {
-    const body = await request.json().catch(() => ({}));
-    const prompt = String(body?.prompt || "").trim();
+    const body = await request.json().catch(() => null);
+    const prompt =
+      typeof body?.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt) {
       return NextResponse.json(
-        { success: false, error: "Digite um prompt." },
+        { success: false, error: "O prompt é obrigatório." },
         { status: 400 }
       );
     }
-    const duration = body?.duration === "10" ? "10s" : "5s";
-    const aspectRatio = ["9:16", "16:9", "1:1"].includes(body?.aspectRatio)
+    const aspectRatio = ["1:1", "16:9", "9:16"].includes(
+      body?.aspectRatio
+    )
       ? body.aspectRatio
       : "9:16";
+
     const payload = {
       model: VENICE_VIDEO_MODEL,
-      prompt: prompt.slice(0, 2500),
-      duration,
+      prompt,
+      duration: DURATION,
       resolution: "768P",
       aspect_ratio: aspectRatio,
     };
 
-    // Quote (grátis, sem cobrança) para registrar custo estimado.
-    let quotedUsd: number | null = null;
+    // Quote (grátis) só para registrar o custo estimado
+    let estimatedCostUsd: number | null = null;
     try {
-      const q = await fetch(`${VENICE_BASE}/video/quote`, {
+      const quoteRes = await fetch(`${VENICE_BASE}/video/quote`, {
         method: "POST",
-        headers: veniceHeaders(guard.apiKey),
+        headers: veniceHeaders(apiKey),
         body: JSON.stringify(payload),
       });
-      const qd = await q.json().catch(() => null);
-      if (typeof qd?.quote === "number") quotedUsd = qd.quote;
-      else if (typeof qd?.price === "number") quotedUsd = qd.price;
+      const quote = await quoteRes.json().catch(() => null);
+      if (quoteRes.ok && typeof quote?.quote === "number") {
+        estimatedCostUsd = quote.quote;
+      }
     } catch {
-      /* quote é opcional */
+      // quote é opcional
     }
 
-    const res = await fetch(`${VENICE_BASE}/video/queue`, {
-      method: "POST",
-      headers: veniceHeaders(guard.apiKey),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.queue_id) {
+    // Desconto ANTES de enfileirar na Venice
+    const charged = await charge.charge();
+    if (!charged.ok) {
       return NextResponse.json(
         {
           success: false,
           error:
-            data?.error?.message ||
-            data?.message ||
-            `Venice recusou o vídeo (HTTP ${res.status}). Confira saldo/chave/modelo.`,
-          code: "VENICE_ERROR",
-          quotedUsd,
+            charged.code === "INSUFFICIENT_DIAMONDS"
+              ? `Você precisa de ${VIDEO_COST} Diamantes para gerar um vídeo +18 de 5s.`
+              : charged.error,
+          code: charged.code,
+          diamondsCost: VIDEO_COST,
         },
-        { status: res.status === 402 ? 402 : 502 }
+        { status: charged.status }
       );
+    }
+
+    const res = await fetch(`${VENICE_BASE}/video/queue`, {
+      method: "POST",
+      headers: veniceHeaders(apiKey),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+
+    if (!res.ok || !data?.queue_id) {
+      return errorResponse(
+        {
+          success: false,
+          error: veniceErrorMessage(data, res.status),
+          code: "VENICE_ERROR",
+        },
+        502
+      );
+    }
+
+    const queueId = String(data.queue_id);
+
+    // Galeria: registra "processing" + custo p/ estorno tardio
+    let creationId: string | null = null;
+    try {
+      creationId = await saveVideoTask({
+        supabase,
+        userId,
+        prompt,
+        providerTaskId: queueId,
+        sourceTool: "adulto-video",
+        metadata: {
+          diamondsCost: VIDEO_COST,
+          model: VENICE_VIDEO_MODEL,
+          estimatedCostUsd,
+          downloadUrl: data?.download_url ?? null,
+        },
+      });
+    } catch (galleryError) {
+      console.error("Galeria (+18 vídeo):", galleryError);
     }
 
     return NextResponse.json({
       success: true,
       status: "PROCESSING",
-      queueId: data.queue_id,
-      downloadUrl: data.download_url || null,
+      queueId,
       model: VENICE_VIDEO_MODEL,
-      quotedUsd,
+      diamondsCost: VIDEO_COST,
+      remainingDiamonds: charge.balance,
+      estimatedCostUsd,
+      creationId,
+      savedToGallery: Boolean(creationId),
     });
-  } catch (e) {
-    console.error("venice-video POST:", e);
-    return NextResponse.json(
-      { success: false, error: "Erro ao falar com a Venice." },
-      { status: 500 }
+  } catch (error) {
+    console.error("Erro vídeo +18 (Venice):", error);
+    return errorResponse(
+      {
+        success: false,
+        error: "Erro interno ao gerar o vídeo +18.",
+      },
+      500
     );
   }
 }
 
 export async function GET(request: Request) {
-  const guard = await requireVeniceAdmin();
+  const guard = await requireAdultoUser();
   if (!guard.ok) return guard.response;
+  const { supabase, userId, apiKey } = guard;
 
-  const url = new URL(request.url);
-  const queueId = url.searchParams.get("queueId") || "";
-  const downloadUrl = url.searchParams.get("downloadUrl") || "";
+  const queueId = new URL(request.url).searchParams.get("queueId");
   if (!queueId) {
     return NextResponse.json(
-      { success: false, error: "queueId ausente." },
+      { success: false, error: "queueId é obrigatório." },
       { status: 400 }
     );
   }
@@ -111,55 +187,151 @@ export async function GET(request: Request) {
   try {
     const res = await fetch(`${VENICE_BASE}/video/retrieve`, {
       method: "POST",
-      headers: veniceHeaders(guard.apiKey),
+      headers: veniceHeaders(apiKey),
       body: JSON.stringify({
         model: VENICE_VIDEO_MODEL,
         queue_id: queueId,
-        delete_media_on_completion: true,
       }),
     });
+
     const contentType = res.headers.get("content-type") || "";
 
-    if (res.ok && contentType.includes("video/mp4")) {
-      const buf = Buffer.from(await res.arrayBuffer());
+    // Pronto: corpo é o MP4
+    if (res.ok && contentType.includes("video")) {
+      const bytes = Buffer.from(await res.arrayBuffer());
+      let creationId: string | null = null;
+      try {
+        creationId = await completeVideoCreationBytes({
+          supabase,
+          userId,
+          providerTaskId: queueId,
+          bytes,
+          contentType: "video/mp4",
+          sourceTool: "adulto-video",
+        });
+      } catch (galleryError) {
+        console.error("Galeria (+18 vídeo pronto):", galleryError);
+      }
       return NextResponse.json({
         success: true,
         status: "COMPLETED",
-        video: `data:video/mp4;base64,${buf.toString("base64")}`,
+        video: `data:video/mp4;base64,${bytes.toString("base64")}`,
+        creationId,
+        savedToGallery: Boolean(creationId),
       });
     }
 
     const data = await res.json().catch(() => null);
+
     if (res.ok && data?.status === "PROCESSING") {
-      return NextResponse.json({ success: true, status: "PROCESSING" });
+      return NextResponse.json({
+        success: true,
+        status: "PROCESSING",
+      });
     }
-    if (res.ok && data?.status === "COMPLETED" && downloadUrl) {
-      const dl = await fetch(downloadUrl);
-      if (dl.ok) {
-        const buf = Buffer.from(await dl.arrayBuffer());
-        return NextResponse.json({
-          success: true,
-          status: "COMPLETED",
-          video: `data:video/mp4;base64,${buf.toString("base64")}`,
-        });
+
+    // COMPLETED por link (download_url guardado no metadata)
+    if (res.ok && data?.status === "COMPLETED") {
+      const { data: existing } = await supabase
+        .from("creations")
+        .select("metadata")
+        .eq("user_id", userId)
+        .eq("provider_task_id", queueId)
+        .maybeSingle();
+      const downloadUrl =
+        (existing?.metadata as any)?.downloadUrl || null;
+      if (downloadUrl) {
+        const dl = await fetch(downloadUrl);
+        if (dl.ok) {
+          const bytes = Buffer.from(await dl.arrayBuffer());
+          const creationId = await completeVideoCreationBytes({
+            supabase,
+            userId,
+            providerTaskId: queueId,
+            bytes,
+            contentType: "video/mp4",
+            sourceTool: "adulto-video",
+          }).catch(() => null);
+          return NextResponse.json({
+            success: true,
+            status: "COMPLETED",
+            video: `data:video/mp4;base64,${bytes.toString("base64")}`,
+            creationId,
+            savedToGallery: Boolean(creationId),
+          });
+        }
       }
+      return NextResponse.json({
+        success: true,
+        status: "PROCESSING",
+      });
     }
+
+    // Temporário: continuar consultando, sem estornar
+    if (
+      [429, 502, 503].includes(res.status) &&
+      !("credits_refunded" in (data || {}))
+    ) {
+      return NextResponse.json({
+        success: true,
+        status: "PROCESSING",
+      });
+    }
+
+    // Falha final após aceito: estorno tardio único
+    let refunded = false;
+    let refundedDiamonds = 0;
+    let remainingDiamonds: number | null = null;
+    try {
+      const claim = await claimFailedVideoRefund({
+        supabase,
+        userId,
+        providerTaskId: queueId,
+      });
+      if (claim) {
+        const { data: refundData, error: refundError } =
+          await supabase.rpc("refund_diamonds", {
+            amount: claim.diamondsCost,
+          });
+        if (refundError) {
+          console.error(
+            "ERRO CRÍTICO: estorno do vídeo +18 falhou:",
+            refundError
+          );
+          await releaseFailedVideoRefundClaim({
+            supabase,
+            userId,
+            providerTaskId: queueId,
+          });
+        } else {
+          refunded = true;
+          refundedDiamonds = claim.diamondsCost;
+          remainingDiamonds = refundData?.balance ?? null;
+        }
+      }
+    } catch (galleryError) {
+      console.error("Galeria (+18 estorno):", galleryError);
+    }
+
     return NextResponse.json(
       {
         success: false,
         status: "FAILED",
-        error:
-          data?.error?.message ||
-          data?.message ||
-          `Vídeo falhou/recusado (HTTP ${res.status}).`,
-        creditsRefunded: data?.credits_refunded ?? null,
+        error: veniceErrorMessage(data, res.status),
+        code: "VENICE_VIDEO_FAILED",
+        refunded,
+        refundedDiamonds,
+        remainingDiamonds,
       },
       { status: 502 }
     );
-  } catch (e) {
-    console.error("venice-video GET:", e);
+  } catch (error) {
+    console.error("Erro consulta vídeo +18 (Venice):", error);
     return NextResponse.json(
-      { success: false, error: "Erro ao consultar a Venice." },
+      {
+        success: false,
+        error: "Erro interno ao consultar o vídeo +18.",
+      },
       { status: 500 }
     );
   }

@@ -1,90 +1,153 @@
 import { NextResponse } from "next/server";
 import {
-  requireVeniceAdmin,
+  requireAdultoUser,
   veniceHeaders,
+  veniceErrorMessage,
   VENICE_BASE,
   VENICE_IMAGE_MODEL,
-} from "@/lib/venice-admin";
+} from "@/lib/venice-adulto";
+import { createDiamondCharge, DIAMOND_COSTS } from "@/lib/diamonds";
+import { saveImageCreation } from "@/lib/gallery/save-creation";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
 
 /*
- * TESTE +18 — Imagem Venice (lustify-v8, safe_mode false).
- * Só admin (ADMIN_EMAIL). Sem cobrança de Diamantes nesta fase.
- * Não salva na galeria. Docs: docs.venice.ai/guides/media/image-generation
+ * Imagem +18 (Venice Lustify v8) — usuário logado.
+ * Cobra 8 Diamantes antes de gerar; sem saldo bloqueia (402)
+ * sem gastar na Venice; erro pós-cobrança estorna uma vez.
+ * Salva em Meus projetos com o prompt.
  */
+
+const IMAGE_COST = DIAMOND_COSTS.adultoImage;
+
 export async function POST(request: Request) {
-  const guard = await requireVeniceAdmin();
+  const guard = await requireAdultoUser();
   if (!guard.ok) return guard.response;
+  const { supabase, userId, apiKey } = guard;
+
+  const charge = createDiamondCharge(supabase, IMAGE_COST);
+
+  async function errorResponse(
+    body: Record<string, unknown>,
+    status: number
+  ) {
+    const refund = await charge.refund();
+    return NextResponse.json(
+      {
+        ...body,
+        refunded: refund.refunded,
+        refundedDiamonds: refund.refunded ? IMAGE_COST : 0,
+        remainingDiamonds: refund.balance,
+      },
+      { status }
+    );
+  }
 
   try {
-    const body = await request.json().catch(() => ({}));
-    const prompt = String(body?.prompt || "").trim();
+    const body = await request.json().catch(() => null);
+    const prompt =
+      typeof body?.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt) {
       return NextResponse.json(
-        { success: false, error: "Digite um prompt." },
+        { success: false, error: "O prompt é obrigatório." },
         { status: 400 }
       );
     }
-    const ratio = ["1:1", "9:16", "16:9"].includes(body?.aspectRatio)
+    const aspectRatio = ["1:1", "16:9", "9:16"].includes(
+      body?.aspectRatio
+    )
       ? body.aspectRatio
       : "9:16";
-    const size =
-      ratio === "16:9"
-        ? { width: 1280, height: 720 }
-        : ratio === "1:1"
-          ? { width: 1024, height: 1024 }
-          : { width: 720, height: 1280 };
 
-    const res = await fetch(`${VENICE_BASE}/image/generate`, {
-      method: "POST",
-      headers: veniceHeaders(guard.apiKey),
-      body: JSON.stringify({
-        model: VENICE_IMAGE_MODEL,
-        prompt: prompt.slice(0, 1500),
-        safe_mode: false,
-        format: "webp",
-        hide_watermark: true,
-        ...size,
-      }),
-    });
-
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
+    // Desconto ANTES de chamar a Venice
+    const charged = await charge.charge();
+    if (!charged.ok) {
       return NextResponse.json(
         {
           success: false,
           error:
-            data?.error?.message ||
-            data?.message ||
-            `Venice recusou (HTTP ${res.status}). Confira saldo/chave.`,
-          code: "VENICE_ERROR",
+            charged.code === "INSUFFICIENT_DIAMONDS"
+              ? `Você precisa de ${IMAGE_COST} Diamantes para gerar uma imagem +18.`
+              : charged.error,
+          code: charged.code,
+          diamondsCost: IMAGE_COST,
         },
-        { status: res.status === 402 ? 402 : 502 }
+        { status: charged.status }
       );
     }
 
-    const b64 = data?.images?.[0];
-    if (!b64) {
-      return NextResponse.json(
-        { success: false, error: "Venice não retornou imagem." },
-        { status: 502 }
+    const res = await fetch(`${VENICE_BASE}/image/generate`, {
+      method: "POST",
+      headers: veniceHeaders(apiKey),
+      body: JSON.stringify({
+        model: VENICE_IMAGE_MODEL,
+        prompt,
+        aspect_ratio: aspectRatio,
+        safe_mode: false,
+        format: "png",
+      }),
+    });
+    const data = await res.json().catch(() => null);
+
+    if (!res.ok) {
+      return errorResponse(
+        {
+          success: false,
+          error: veniceErrorMessage(data, res.status),
+          code: "VENICE_ERROR",
+        },
+        502
       );
+    }
+
+    // Venice devolve base64 em images[] (ou data[].b64_json)
+    const b64 =
+      data?.images?.[0] || data?.data?.[0]?.b64_json || null;
+    if (!b64 || typeof b64 !== "string") {
+      return errorResponse(
+        {
+          success: false,
+          error: "A Venice não retornou a imagem.",
+          code: "VENICE_EMPTY",
+        },
+        502
+      );
+    }
+
+    const bytes = Buffer.from(b64, "base64");
+
+    // Galeria: nunca quebra a geração
+    let creationId: string | null = null;
+    try {
+      creationId = await saveImageCreation({
+        supabase,
+        userId,
+        prompt,
+        bytes,
+        contentType: "image/png",
+        sourceTool: "adulto-imagem",
+      });
+    } catch (galleryError) {
+      console.error("Galeria (+18 imagem):", galleryError);
     }
 
     return NextResponse.json({
       success: true,
-      image: `data:image/webp;base64,${b64}`,
+      image: `data:image/png;base64,${b64}`,
       model: VENICE_IMAGE_MODEL,
-      estimatedCostUsd: 0.01,
-      blurred: res.headers.get("x-venice-is-blurred") === "true",
+      diamondsCost: IMAGE_COST,
+      remainingDiamonds: charge.balance,
+      creationId,
+      savedToGallery: Boolean(creationId),
     });
-  } catch (e) {
-    console.error("venice-image:", e);
-    return NextResponse.json(
-      { success: false, error: "Erro ao falar com a Venice." },
-      { status: 500 }
+  } catch (error) {
+    console.error("Erro imagem +18 (Venice):", error);
+    return errorResponse(
+      {
+        success: false,
+        error: "Erro interno ao gerar a imagem +18.",
+      },
+      500
     );
   }
 }
