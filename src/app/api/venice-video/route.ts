@@ -5,6 +5,8 @@ import {
   veniceErrorMessage,
   VENICE_BASE,
   VENICE_VIDEO_MODEL,
+  VENICE_VIDEO_I2V_MODEL,
+  parseReferenceImage,
 } from "@/lib/venice-adulto";
 import { createDiamondCharge, DIAMOND_COSTS } from "@/lib/diamonds";
 import {
@@ -67,13 +69,33 @@ export async function POST(request: Request) {
       ? body.aspectRatio
       : "9:16";
 
-    const payload = {
-      model: VENICE_VIDEO_MODEL,
-      prompt,
-      duration: DURATION,
-      resolution: "768P",
-      aspect_ratio: aspectRatio,
-    };
+    const reference = parseReferenceImage(body?.referenceImage);
+    if (!reference.ok) {
+      return NextResponse.json(
+        { success: false, error: reference.error },
+        { status: 400 }
+      );
+    }
+    // Com foto: image-to-video Chili (a proporção segue a foto,
+    // por isso sem aspect_ratio). Sem foto: text-to-video.
+    const model = reference.image
+      ? VENICE_VIDEO_I2V_MODEL
+      : VENICE_VIDEO_MODEL;
+    const payload: Record<string, unknown> = reference.image
+      ? {
+          model,
+          prompt,
+          duration: DURATION,
+          resolution: "768P",
+          image_url: reference.image.dataUrl,
+        }
+      : {
+          model,
+          prompt,
+          duration: DURATION,
+          resolution: "768P",
+          aspect_ratio: aspectRatio,
+        };
 
     // Quote (grátis) só para registrar o custo estimado
     let estimatedCostUsd: number | null = null;
@@ -139,7 +161,8 @@ export async function POST(request: Request) {
         sourceTool: "adulto-video",
         metadata: {
           diamondsCost: VIDEO_COST,
-          model: VENICE_VIDEO_MODEL,
+          model,
+          usedReference: Boolean(reference.image),
           estimatedCostUsd,
           downloadUrl: data?.download_url ?? null,
         },
@@ -152,7 +175,8 @@ export async function POST(request: Request) {
       success: true,
       status: "PROCESSING",
       queueId,
-      model: VENICE_VIDEO_MODEL,
+      model,
+      usedReference: Boolean(reference.image),
       diamondsCost: VIDEO_COST,
       remainingDiamonds: charge.balance,
       estimatedCostUsd,
@@ -185,11 +209,19 @@ export async function GET(request: Request) {
   }
 
   try {
+    const { data: creation } = await supabase
+      .from("creations")
+      .select("metadata")
+      .eq("user_id", userId)
+      .eq("provider_task_id", queueId)
+      .maybeSingle();
+    const model =
+      (creation?.metadata as any)?.model || VENICE_VIDEO_MODEL;
     const res = await fetch(`${VENICE_BASE}/video/retrieve`, {
       method: "POST",
       headers: veniceHeaders(apiKey),
       body: JSON.stringify({
-        model: VENICE_VIDEO_MODEL,
+        model,
         queue_id: queueId,
       }),
     });

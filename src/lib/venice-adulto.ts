@@ -93,3 +93,61 @@ export function veniceErrorMessage(data: any, status: number): string {
     `Venice recusou (HTTP ${status}). Confira saldo/chave.`
   );
 }
+
+export const VENICE_IMAGE_EDIT_MODEL = "qwen-edit-uncensored";
+export const VENICE_VIDEO_I2V_MODEL =
+  "minimax-h3-chili-image-to-video";
+
+/*
+ * Foto de referência enviada pelo usuário (data URL).
+ * Valida tipo (JPEG/PNG/WebP), tamanho (máx. 8 MB) e
+ * assinatura do arquivo. Não salva a referência: ela só
+ * é repassada à Venice na geração.
+ */
+const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
+
+export type ReferenceImage = {
+  dataUrl: string;
+  base64: string;
+  mime: string;
+};
+
+export function parseReferenceImage(
+  value: unknown
+): { ok: true; image: ReferenceImage | null } | { ok: false; error: string } {
+  if (value == null || value === "") return { ok: true, image: null };
+  if (typeof value !== "string") {
+    return { ok: false, error: "Foto de referência inválida." };
+  }
+  const match = value.match(
+    /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
+  );
+  if (!match) {
+    return {
+      ok: false,
+      error: "Envie uma foto JPEG, PNG ou WebP como referência.",
+    };
+  }
+  const [, mime, base64] = match;
+  const bytes = Buffer.from(base64, "base64");
+  if (bytes.length === 0 || bytes.length > MAX_REFERENCE_BYTES) {
+    return {
+      ok: false,
+      error: "A foto de referência deve ter no máximo 8 MB.",
+    };
+  }
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  const isPng =
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e;
+  const isWebp =
+    bytes.toString("ascii", 0, 4) === "RIFF" &&
+    bytes.toString("ascii", 8, 12) === "WEBP";
+  if (
+    (mime === "image/jpeg" && !isJpeg) ||
+    (mime === "image/png" && !isPng) ||
+    (mime === "image/webp" && !isWebp)
+  ) {
+    return { ok: false, error: "Foto de referência inválida." };
+  }
+  return { ok: true, image: { dataUrl: value, base64, mime } };
+}

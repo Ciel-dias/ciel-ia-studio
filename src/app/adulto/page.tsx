@@ -41,6 +41,111 @@ const input: React.CSSProperties = {
   border: "1px solid rgba(255,255,255,.2)",
 };
 
+
+/* Foto de referência: reduz no navegador (máx. 1536px, JPEG)
+ * para o envio caber no limite do servidor. */
+async function fileToReference(file: File): Promise<string> {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+    throw new Error("Envie uma foto JPEG, PNG ou WebP.");
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error("A foto deve ter no máximo 15 MB.");
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Não consegui ler essa foto."));
+      el.src = url;
+    });
+    const scale = Math.min(1, 1536 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function ReferencePicker(props: {
+  value: string | null;
+  disabled: boolean;
+  onChange: (v: string | null) => void;
+  onError: (m: string) => void;
+}) {
+  return (
+    <div style={{ marginTop: 12 }}>
+      <label
+        style={{
+          display: "block",
+          padding: "10px 12px",
+          borderRadius: 12,
+          border: "1px dashed rgba(255,122,194,.6)",
+          color: "#ff7ac2",
+          cursor: props.disabled ? "default" : "pointer",
+          textAlign: "center",
+          fontWeight: 700,
+        }}
+      >
+        {props.value
+          ? "Trocar foto de referência"
+          : "📷 Usar uma foto de referência (opcional)"}
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          disabled={props.disabled}
+          style={{ display: "none" }}
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (!file) return;
+            try {
+              props.onChange(await fileToReference(file));
+            } catch (err: any) {
+              props.onError(err.message);
+            }
+          }}
+        />
+      </label>
+      {props.value && (
+        <div style={{ marginTop: 10 }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={props.value}
+            alt="Foto de referência"
+            style={{ width: "100%", borderRadius: 12, maxHeight: 260, objectFit: "cover" }}
+          />
+          <button
+            type="button"
+            disabled={props.disabled}
+            onClick={() => props.onChange(null)}
+            style={{
+              marginTop: 8,
+              background: "transparent",
+              border: "1px solid rgba(255,255,255,.35)",
+              color: "#fff",
+              borderRadius: 10,
+              padding: "8px 12px",
+              cursor: "pointer",
+            }}
+          >
+            Remover foto
+          </button>
+        </div>
+      )}
+      <p style={{ opacity: 0.75, fontSize: 13, marginTop: 8 }}>
+        Só foto sua, de adulto fictício ou com consentimento da
+        pessoa. Proibido menores e pessoas reais sem consentimento.
+        A foto de referência não fica salva; só o resultado vai
+        para Meus projetos.
+      </p>
+    </div>
+  );
+}
+
 export default function AdultoPage() {
   const [adult, setAdult] = useState(false);
   const [imgPrompt, setImgPrompt] = useState("");
@@ -50,6 +155,8 @@ export default function AdultoPage() {
   const [imgBusy, setImgBusy] = useState(false);
   const [vidBusy, setVidBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [imgRef, setImgRef] = useState<string | null>(null);
+  const [vidRef, setVidRef] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   function requireAdult() {
@@ -69,7 +176,11 @@ export default function AdultoPage() {
       const r = await fetch("/api/venice-image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: imgPrompt, aspectRatio: "9:16" }),
+        body: JSON.stringify({
+          prompt: imgPrompt,
+          aspectRatio: "9:16",
+          referenceImage: imgRef,
+        }),
       });
       const d = await r.json();
       if (!r.ok || !d.success) throw new Error(d.error || "Falhou.");
@@ -101,6 +212,7 @@ export default function AdultoPage() {
           prompt: vidPrompt,
           duration: "5",
           aspectRatio: "9:16",
+          referenceImage: vidRef,
         }),
       });
       const d = await r.json();
@@ -206,7 +318,7 @@ export default function AdultoPage() {
           <section style={card}>
             <h2>Imagem +18</h2>
             <p style={{ opacity: 0.8 }}>
-              Venice Lustify v8 · custo: {IMAGE_COST} Diamantes ·
+              Venice Lustify v8 (com foto: edição) · custo: {IMAGE_COST} Diamantes ·
               salva em Meus projetos
             </p>
             <textarea
@@ -215,6 +327,12 @@ export default function AdultoPage() {
               onChange={(e) => setImgPrompt(e.target.value)}
               placeholder="Descreva a imagem (adulta fictícia)…"
               disabled={locked}
+            />
+            <ReferencePicker
+              value={imgRef}
+              disabled={locked || imgBusy}
+              onChange={setImgRef}
+              onError={setMsg}
             />
             <button
               style={{
@@ -259,7 +377,7 @@ export default function AdultoPage() {
           <section style={card}>
             <h2>Vídeo +18</h2>
             <p style={{ opacity: 0.8 }}>
-              Venice MiniMax H3 Chili · 5s · custo: {VIDEO_COST}{" "}
+              Venice MiniMax H3 Chili · 5s (com foto: anima a foto) · custo: {VIDEO_COST}{" "}
               Diamantes · salva em Meus projetos
             </p>
             <textarea
@@ -268,6 +386,12 @@ export default function AdultoPage() {
               onChange={(e) => setVidPrompt(e.target.value)}
               placeholder="Descreva o vídeo (adulta fictícia)…"
               disabled={locked}
+            />
+            <ReferencePicker
+              value={vidRef}
+              disabled={locked || vidBusy}
+              onChange={setVidRef}
+              onError={setMsg}
             />
             <button
               style={{
